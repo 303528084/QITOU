@@ -15,6 +15,15 @@ object SystemLinks {
         runCatching { context.startActivity(intent) }
     }
 
+    fun openWifiSettings(context: Context) {
+        runCatching {
+            context.startActivity(
+                Intent(Settings.ACTION_WIFI_SETTINGS)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        }
+    }
+
     fun requestIgnoreBatteryOptimizations(context: Context) {
         val request = Intent(
             Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,

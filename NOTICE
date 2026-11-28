@@ -125,3 +125,7 @@ CarPlay/CarLife integration work provided useful product-design and
 protocol-research inspiration for 骑投 QITOU:
 https://github.com/xmz28/CarWithin
 
+The Android Ninebot 5-inch RTP, 7-inch KCP and 4.3-inch JPEG packetization
+implementations and UDP 5012/5013 transport are adapted from CarWithin's
+Android application under AGPL-3.0-only.
+

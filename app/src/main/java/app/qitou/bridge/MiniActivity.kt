@@ -8,11 +8,13 @@ import android.content.pm.PackageManager
 import android.graphics.SurfaceTexture
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.text.LineBreaker
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.text.InputType
+import android.text.Layout
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.MotionEvent
@@ -42,6 +44,7 @@ class MiniActivity : ComponentActivity() {
     private lateinit var status: TextView
     private lateinit var fps: TextView
     private lateinit var action: Button
+    private lateinit var p2pSearchButton: Button
     private lateinit var scanButton: Button
     private lateinit var fullscreenButton: Button
     private lateinit var carPlusButton: Button
@@ -57,6 +60,7 @@ class MiniActivity : ComponentActivity() {
     private lateinit var advancedBody: LinearLayout
     private lateinit var advancedToggleButton: Button
     private lateinit var carPlusHint: TextView
+    private val instrumentSelectionButtons = linkedMapOf<InstrumentSelection, Button>()
     private lateinit var displayProfileSummary: TextView
     private lateinit var carlifeSourceSummary: TextView
     private lateinit var phoneRouteButton: Button
@@ -96,6 +100,8 @@ class MiniActivity : ComponentActivity() {
     private val pageViews = arrayOfNulls<View>(HomeTab.entries.size)
     private var selectedTab = HomeTab.PROJECTION
     private var settingsDialog: AlertDialog? = null
+    private var wifiFallbackDialog: AlertDialog? = null
+    private var p2pConnector: MotoP2p? = null
     private var attached = false
     private var lastX = 0
     private var lastY = 0
@@ -194,6 +200,8 @@ class MiniActivity : ComponentActivity() {
     override fun onDestroy() {
         MiniState.listener = null
         detachBikePreview()
+        p2pConnector?.close()
+        p2pConnector = null
         super.onDestroy()
     }
 
@@ -428,7 +436,7 @@ class MiniActivity : ComponentActivity() {
             rowVehicle = it.first
             rowWifi = it.second
         }
-        addStatusPair(hero, "车联画面", "未启动", "MotoPlay", "未启动").let {
+        addStatusPair(hero, "车联画面", "未启动", "仪表投送", "未启动").let {
             rowCar = it.first
             rowPxc = it.second
         }
@@ -458,6 +466,7 @@ class MiniActivity : ComponentActivity() {
         }
         carPlusButton = secondaryButton("重新连接") { reconnectBridge() }
         carPlusButton.visibility = View.GONE
+        p2pSearchButton = secondaryButton("搜索车机WIFI") { showP2pPairing() }
         hero.addView(LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             addView(action, LinearLayout.LayoutParams(0, dp(54), 1f))
@@ -465,11 +474,73 @@ class MiniActivity : ComponentActivity() {
                 carPlusButton,
                 LinearLayout.LayoutParams(0, dp(54), 1f).apply { leftMargin = dp(8) },
             )
+            addView(
+                p2pSearchButton,
+                LinearLayout.LayoutParams(0, dp(54), 1f).apply { leftMargin = dp(8) },
+            )
         }, linearParams(top = 4, bottom = 7))
+        hero.addView(sectionLabel("车机型号").apply {
+            setPadding(0, dp(1), 0, dp(5))
+        })
+        fun addInstrumentSelectionRow(vararg selections: InstrumentSelection) {
+            hero.addView(LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                selections.forEachIndexed { index, selection ->
+                    val buttonLabel = if (selection == InstrumentSelection.GENERIC_PXC) {
+                        selection.label
+                    } else {
+                        "${selection.label}\n（实验性）"
+                    }
+                    val button = routeButton(buttonLabel) {
+                        val previous = InstrumentSelectionStore.load(this@MiniActivity)
+                        InstrumentSelectionStore.save(this@MiniActivity, selection)
+                        InstrumentProjectionProfiles.syncSelectedCarLifeSource(
+                            this@MiniActivity,
+                            force = previous != selection,
+                        )
+                        MiniState.log("[LINK] selected ${selection.storageValue}")
+                        Toast.makeText(
+                            this@MiniActivity,
+                            if (MiniState.serviceActive && previous != selection) {
+                                "已选择 ${selection.label}，重新连接后生效"
+                            } else {
+                                "已选择 ${selection.label}"
+                            },
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                        render()
+                    }.apply {
+                        maxLines = 2
+                        includeFontPadding = false
+                        minHeight = dp(48)
+                        setPadding(dp(8), dp(6), dp(8), dp(6))
+                    }
+                    instrumentSelectionButtons[selection] = button
+                    addView(
+                        button,
+                        LinearLayout.LayoutParams(0, -2, 1f).apply {
+                            if (index > 0) leftMargin = dp(8)
+                        },
+                    )
+                }
+            }, linearParams(bottom = 5))
+        }
+        addInstrumentSelectionRow(
+            InstrumentSelection.GENERIC_PXC,
+            InstrumentSelection.NINEBOT_FIVE,
+        )
+        addInstrumentSelectionRow(
+            InstrumentSelection.NINEBOT_SEVEN,
+            InstrumentSelection.NINEBOT_FOUR_THREE,
+        )
         carPlusHint = TextView(this).apply {
             setTextColor(color(R.color.text_body))
             textSize = 11f
-            setLineSpacing(0f, 1.15f)
+            includeFontPadding = false
+            breakStrategy = LineBreaker.BREAK_STRATEGY_HIGH_QUALITY
+            hyphenationFrequency = Layout.HYPHENATION_FREQUENCY_NONE
+            setLineSpacing(dp(1).toFloat(), 1f)
+            setPadding(0, dp(1), 0, dp(1))
         }
         hero.addView(carPlusHint)
 
@@ -741,6 +812,14 @@ class MiniActivity : ComponentActivity() {
                 "音频固定由手机扬声器或当前耳机输出。\n\n" +
                 "画面连接成功后会进入全屏操作；也可以从本页再次打开。",
         ))
+        if (CarPlusLauncher.canUseVivoLocalPresentation(this)) {
+            root.addView(infoCard(
+                "vivo 本地车联",
+                "骑投会直接打开 vivo 的“百度 CarLife+ Wi-Fi Direct”连接页。" +
+                    "请点击“开始连接”，看到车联桌面后返回骑投。" +
+                    "如果画面一直停在等待状态，请重新打开该连接页。",
+            ), linearParams(top = 12))
+        }
         return scroll
     }
 
@@ -982,17 +1061,20 @@ class MiniActivity : ComponentActivity() {
         tools.addView(LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             addView(secondaryButton("手动 Wi-Fi") { showManualPairing() }, weighted())
-            addView(secondaryButton("蓝牙设置") {
-                SystemLinks.openBluetoothSettings(this@MiniActivity)
+            addView(secondaryButton("系统 Wi-Fi 设置") {
+                SystemLinks.openWifiSettings(this@MiniActivity)
             }, weighted(left = 8))
         }, linearParams(height = 48, bottom = 8))
         tools.addView(LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
+            addView(secondaryButton("蓝牙设置") {
+                SystemLinks.openBluetoothSettings(this@MiniActivity)
+            }, weighted())
             addView(secondaryButton("后台运行设置") {
                 showBackgroundRunSettings()
-            }, weighted())
-            addView(secondaryButton("导出诊断包") { shareLogs() }, weighted(left = 8))
-        }, linearParams(height = 48))
+            }, weighted(left = 8))
+        }, linearParams(height = 48, bottom = 8))
+        tools.addView(secondaryButton("导出诊断包") { shareLogs() }, linearParams(height = 48))
         panel.addView(tools)
         renderAudioRouteButtons()
         return panel
@@ -1286,6 +1368,11 @@ class MiniActivity : ComponentActivity() {
     }
 
     private fun startWifiThenBridge() {
+        if (MiniState.serviceActive) {
+            CarPlusBridgeService.stop(this)
+            awaitServiceStopped(action = { startWifiThenBridge() })
+            return
+        }
         val vehicle = MotoVehiclePrefs.load(this)
         if (vehicle == null) {
             startActivityForResult(Intent(this, QrScanActivity::class.java), REQUEST_QR)
@@ -1299,8 +1386,37 @@ class MiniActivity : ComponentActivity() {
             onError = { error ->
                 MiniState.setWifi(error, Stage.ERROR)
                 MiniState.update(error)
+                showWifiFallback(error, vehicle.ssid)
             },
         )
+    }
+
+    private fun awaitServiceStopped(action: () -> Unit, attempt: Int = 0) {
+        if (MiniState.serviceActive && attempt < 20) {
+            Handler(Looper.getMainLooper()).postDelayed({
+                if (isFinishing || isDestroyed) return@postDelayed
+                awaitServiceStopped(action, attempt + 1)
+            }, 100)
+            return
+        }
+        action()
+    }
+
+    private fun showWifiFallback(error: String, ssid: String) {
+        if (isFinishing || isDestroyed) return
+        wifiFallbackDialog?.dismiss()
+        wifiFallbackDialog = CarDialogs.builder(this)
+            .setTitle("车机 Wi-Fi 未连接")
+            .setMessage(
+                "$error\n\n系统可能拒绝了 $ssid 的自动连接。请打开系统 Wi-Fi 设置，" +
+                    "手动连接车机热点后再返回骑投重试。",
+            )
+            .setNegativeButton("关闭") { _, _ -> wifiFallbackDialog = null }
+            .setPositiveButton("打开 Wi-Fi 设置") { _, _ ->
+                wifiFallbackDialog = null
+                SystemLinks.openWifiSettings(this)
+            }
+            .show()
     }
 
     private fun startLocalDiagnosticMode() {
@@ -1345,8 +1461,13 @@ class MiniActivity : ComponentActivity() {
     private fun showDisplayProfileDialog() {
         val current = VehicleDisplayProfileStore.load(this)
         val (canvasWidth, canvasHeight) = configuredCanvasSize(current)
-        val canvasSource = if (current.usesCustomOutput) "自定义" else "跟随车机上报"
-        val source = current.sourceRequest
+        val preset = InstrumentProjectionProfiles.selected(this)
+        val canvasSource = when {
+            current.usesCustomOutput -> "自定义"
+            preset.transport == InstrumentTransport.NINEBOT_RTP -> preset.label
+            else -> "跟随车机上报"
+        }
+        val source = InstrumentProjectionProfiles.resolvedCarLifeSource(this)
         var selectedMode = current.mode
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -1356,7 +1477,13 @@ class MiniActivity : ComponentActivity() {
             text = "车机画布：$canvasWidth×$canvasHeight（$canvasSource）\n" +
                 "手机车联源：${source.label}\n\n" +
                 "“完整显示”保证内容不被裁切；“铺满裁切”会放大并裁边。" +
-                "宽高填写 0 表示跟随车机上报尺寸；自定义分辨率在重新连接后生效。" +
+                (
+                    if (preset.transport == InstrumentTransport.NINEBOT_RTP) {
+                        "宽高填写 0 表示使用九号 RTP 预设尺寸；自定义分辨率在重新连接后生效。"
+                    } else {
+                        "宽高填写 0 表示跟随车机上报尺寸；自定义分辨率在重新连接后生效。"
+                    }
+                    ) +
                 "本地 CarLife 使用手机屏幕分辨率，此配置只用于车机投屏与模拟输出。"
             setTextColor(color(R.color.dialog_message))
             textSize = 13f
@@ -1587,21 +1714,33 @@ class MiniActivity : ComponentActivity() {
     private fun configuredCanvasSize(profile: VehicleDisplayProfile): Pair<Int, Int> =
         VehicleDisplayProfileStore.loadReportedCanvas(this)
             ?.let { profile.resolveOutput(it.first, it.second) }
-            ?: profile.resolveOutput(800, 386)
+            ?: InstrumentProjectionProfiles.selected(this).let {
+                profile.resolveOutput(it.width, it.height)
+            }
 
     private fun formatDisplayProfileSummary(profile: VehicleDisplayProfile): String = buildString {
         append(profile.summary())
         if (!profile.usesCustomOutput) {
-            VehicleDisplayProfileStore.loadReportedCanvas(this@MiniActivity)?.let {
-                append(" · 跟随 ${it.first}×${it.second}")
+            val reported = VehicleDisplayProfileStore.loadReportedCanvas(this@MiniActivity)
+            if (reported != null) {
+                append(" · 跟随 ${reported.first}×${reported.second}")
+            } else {
+                val preset = InstrumentProjectionProfiles.selected(this@MiniActivity)
+                if (preset.transport == InstrumentTransport.NINEBOT_RTP) {
+                    append(" · ${preset.label} ${preset.width}×${preset.height}")
+                }
             }
         }
     }
 
     private fun showCarlifeSourceDialog() {
+        val selectedInstrument = InstrumentProjectionProfiles.selected(this)
+        val ninebotDefault = selectedInstrument.ninebotModel?.let {
+            CarlifeSourceResolutions.normalize(it.width, it.height)
+        }
         val currentProfile = VehicleDisplayProfileStore.load(this)
-        var selected = currentProfile.sourceRequest
-        var followsReported = currentProfile.sourceFollowsReported
+        var selected = InstrumentProjectionProfiles.resolvedCarLifeSource(this)
+        var followsReported = ninebotDefault == null && currentProfile.sourceFollowsReported
         var customSelected =
             !followsReported &&
                 CarlifeSourceResolutions.presets.none { it == currentProfile.sourceRequest }
@@ -1622,7 +1761,14 @@ class MiniActivity : ComponentActivity() {
             }
             text = "这是向手机 CarLife 发送端请求的视频编码尺寸，不影响车机输出分辨率。\n\n" +
                 "$actualStatus\n" +
-                "默认跟随车机上报尺寸；手动选择预设或修改数值后会固定为自定义值。\n" +
+                (
+                    if (ninebotDefault != null) {
+                        "${selectedInstrument.label}默认请求 ${ninebotDefault.label}；" +
+                            "仍可手动选择或输入其他尺寸覆盖。\n"
+                    } else {
+                        "默认跟随车机上报尺寸；手动选择预设或修改数值后会固定为自定义值。\n"
+                    }
+                    ) +
                 "部分车联应用会忽略请求并使用自己的白名单尺寸；日志会以实际 SPS 为准。"
             setTextColor(color(R.color.dialog_message))
             textSize = 13f
@@ -1706,12 +1852,12 @@ class MiniActivity : ComponentActivity() {
         }
 
         fun currentReportedResolution(): CarlifeSourceResolution =
-            VehicleDisplayProfileStore.loadReportedCanvas(this)
+            ninebotDefault ?: VehicleDisplayProfileStore.loadReportedCanvas(this)
                 ?.let { CarlifeSourceResolutions.normalize(it.first, it.second) }
-                ?: CarlifeSourceResolutions.default
+            ?: CarlifeSourceResolutions.default
 
         fun selectReportedDefault() {
-            followsReported = true
+            followsReported = ninebotDefault == null
             selected = currentReportedResolution()
             customSelected =
                 CarlifeSourceResolutions.presets.none { it == selected }
@@ -1724,7 +1870,13 @@ class MiniActivity : ComponentActivity() {
         }
 
         val reportedResolution = currentReportedResolution()
-        followButton = secondaryButton("跟随车机上报 · ${reportedResolution.label}") {
+        followButton = secondaryButton(
+            if (ninebotDefault != null) {
+                "型号默认 · ${reportedResolution.label}"
+            } else {
+                "跟随车机上报 · ${reportedResolution.label}"
+            },
+        ) {
             selectReportedDefault()
         }
         content.addView(followButton, linearParams(height = 48, bottom = 8))
@@ -1786,7 +1938,13 @@ class MiniActivity : ComponentActivity() {
             updateCustomHint()
         }
 
-        content.addView(secondaryButton("恢复默认（跟随车机上报）") {
+        content.addView(secondaryButton(
+            if (ninebotDefault != null) {
+                "恢复型号默认（${ninebotDefault.label}）"
+            } else {
+                "恢复默认（跟随车机上报）"
+            },
+        ) {
             selectReportedDefault()
         }, linearParams(height = 44, top = 6))
         renderChoices()
@@ -2142,6 +2300,9 @@ class MiniActivity : ComponentActivity() {
         if (CarPlusLauncher.canUseHonorLocalPresentation(this)) {
             MiniState.update("请在荣耀车联页面点击“开始连接”")
             MiniState.setCar("荣耀车联 · 等待点击“开始连接”", Stage.WAIT)
+        } else if (CarPlusLauncher.canUseVivoLocalPresentation(this)) {
+            MiniState.update("请在 vivo 车联页面点击“开始连接”")
+            MiniState.setCar("vivo 车联 · 等待点击“开始连接”", Stage.WAIT)
         }
 
         CarPlusBridgeService.start(
@@ -2152,6 +2313,8 @@ class MiniActivity : ComponentActivity() {
         CarPlusLauncher.launch(this, MiniState::log)
         if (CarPlusLauncher.canUseHonorLocalPresentation(this)) {
             showHonorConnectionGuideToast()
+        } else if (CarPlusLauncher.canUseVivoLocalPresentation(this)) {
+            showVivoConnectionGuideToast()
         }
         render()
     }
@@ -2160,6 +2323,15 @@ class MiniActivity : ComponentActivity() {
         Toast.makeText(
             applicationContext,
             "请在荣耀车联中选择“无线 WLAN 连接” → 点击“开始连接” → 看到车联桌面后返回骑投",
+            Toast.LENGTH_LONG,
+        ).show()
+    }
+
+    private fun showVivoConnectionGuideToast() {
+        Toast.makeText(
+            applicationContext,
+            "请在 vivo 智能车载中选择“百度 CarLife+ Wi-Fi Direct” → " +
+                "点击“开始连接” → 看到车联桌面后返回骑投",
             Toast.LENGTH_LONG,
         ).show()
     }
@@ -2201,6 +2373,11 @@ class MiniActivity : ComponentActivity() {
         content.addView(password, LinearLayout.LayoutParams(-1, dp(52)).apply {
             topMargin = dp(10)
         })
+        content.addView(secondaryButton("打开系统 Wi-Fi 设置") {
+            SystemLinks.openWifiSettings(this)
+        }, LinearLayout.LayoutParams(-1, dp(44)).apply {
+            topMargin = dp(10)
+        })
         CarDialogs.builder(this)
             .setTitle("手动连接车机 Wi‑Fi")
             .setView(content)
@@ -2227,7 +2404,6 @@ class MiniActivity : ComponentActivity() {
                             return@runOnUiThread
                         }
                         MiniState.setVehicle(vehicle.displayName)
-                        if (MiniState.serviceActive) CarPlusBridgeService.stop(this@MiniActivity)
                         startWifiThenBridge()
                     }
                 }.apply {
@@ -2237,6 +2413,118 @@ class MiniActivity : ComponentActivity() {
                 }
             }
             .show()
+    }
+
+    private fun showP2pPairing() {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.NEARBY_WIFI_DEVICES) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            Toast.makeText(this, "请先授予附近设备权限", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (Build.VERSION.SDK_INT < 33 &&
+            checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            Toast.makeText(this, "请先授予附近 Wi-Fi 权限", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (MiniState.serviceActive) {
+            CarPlusBridgeService.stop(this)
+            awaitServiceStopped(action = { showP2pPairing() })
+            return
+        }
+        p2pConnector?.close()
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(4), dp(20), dp(4))
+        }
+        val status = TextView(this).apply {
+            text = "正在搜索附近车机…"
+            setTextColor(color(R.color.dialog_message))
+            textSize = 13f
+        }
+        val peersView = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(10), 0, 0)
+        }
+        content.addView(status)
+        content.addView(peersView)
+        val dialog = CarDialogs.builder(this)
+            .setTitle("搜索附近车机（P2P）")
+            .setView(ScrollView(this).apply {
+                addView(content)
+                isFillViewport = true
+            })
+            .setNegativeButton("关闭", null)
+            .create()
+        var selectedPeer: MotoP2p.Peer? = null
+        val connector = MotoP2p(this)
+        p2pConnector = connector
+        dialog.setOnDismissListener {
+            if (p2pConnector === connector) {
+                connector.close()
+                p2pConnector = null
+            }
+        }
+        fun renderPeers(peers: List<MotoP2p.Peer>) {
+            peersView.removeAllViews()
+            status.text = if (peers.isEmpty()) {
+                "暂未发现车机，请保持仪表停留在手机互联页面"
+            } else {
+                "请选择车机"
+            }
+            peers.take(12).forEach { peer ->
+                peersView.addView(secondaryButton(peer.name) {
+                    if (selectedPeer != null) return@secondaryButton
+                    selectedPeer = peer
+                    status.text = "正在连接 ${peer.name}…"
+                    connector.connect(
+                        peer = peer,
+                        onConnected = { route, groupSsid ->
+                            runOnUiThread {
+                                val current = MotoVehiclePrefs.load(this)
+                                val ssid = groupSsid.ifBlank {
+                                    current?.ssid?.takeIf(String::isNotBlank) ?: peer.name
+                                }
+                                val vehicle = current?.copy(ssid = ssid, password = "")
+                                    ?: MotoVehicle.manual(ssid, "")
+                                if (vehicle == null ||
+                                    !MotoVehiclePrefs.save(this, vehicle) ||
+                                    !MotoWifi.adoptExternalNetwork(this, route, ssid)
+                                ) {
+                                    status.text = "P2P 已连接，但无法保存或绑定车机网络"
+                                    selectedPeer = null
+                                    return@runOnUiThread
+                                }
+                                MiniState.setVehicle(vehicle.displayName)
+                                status.text = "已连接 $ssid，正在启动车联"
+                                dialog.dismiss()
+                                startWifiThenBridge()
+                            }
+                        },
+                        onError = { error ->
+                            runOnUiThread {
+                                status.text = error
+                                MiniState.setWifi(error, Stage.ERROR)
+                                selectedPeer = null
+                            }
+                        },
+                    )
+                }, linearParams(height = 48, bottom = 6))
+            }
+        }
+        connector.start(
+            onPeers = { peers -> runOnUiThread { renderPeers(peers) } },
+            onError = { error ->
+                runOnUiThread {
+                    status.text = error
+                    MiniState.setWifi(error, Stage.ERROR)
+                }
+            },
+        )
+        dialog.show()
     }
 
     private fun shareLogs() {
@@ -2498,17 +2786,29 @@ class MiniActivity : ComponentActivity() {
         fullscreenButton.text = "全屏操作画面"
         val carPlusAvailable = MiniState.serviceActive
         carPlusButton.visibility = if (MiniState.serviceActive) View.VISIBLE else View.GONE
+        p2pSearchButton.visibility = if (MiniState.serviceActive) View.GONE else View.VISIBLE
         carPlusHint.visibility = carPlusButton.visibility
         carPlusButton.isEnabled = carPlusAvailable
         carPlusButton.alpha = if (carPlusAvailable) 1f else 0.65f
         val honorCarConnect = CarPlusLauncher.canUseHonorLocalPresentation(this)
+        val vivoCarConnect = CarPlusLauncher.canUseVivoLocalPresentation(this)
         carPlusButton.text = "重新连接"
+        val fourThreeSelected = InstrumentSelectionStore.load(this) ==
+            InstrumentSelection.NINEBOT_FOUR_THREE && !MiniState.localOnly
         carPlusHint.text = when {
-            MiniState.localCarLife ->
-                "本地 CarLife 始终使用手机音频；画面中断时可一键重新启动。"
+            fourThreeSelected ->
+                "先启动骑投，再到九号出行开启投屏导航并切回。若划掉后台会退出投屏，请保留九号出行。"
             honorCarConnect ->
-                "会再次打开荣耀车联连接页；请点击“开始连接”恢复画面。"
-            else -> "车联画面中断或应用被关闭时，可点“重新连接”恢复。"
+                "点击后打开荣耀车联页面。"
+            vivoCarConnect ->
+                "点击后打开 vivo 车联页面。"
+            MiniState.localCarLife ->
+                "本地 CarLife 使用手机音频"
+            else -> "画面中断时可重新连接"
+        }
+        val selectedInstrument = InstrumentSelectionStore.load(this)
+        instrumentSelectionButtons.forEach { (selection, button) ->
+            styleRouteButton(button, selection == selectedInstrument)
         }
         if (::displayProfileSummary.isInitialized) {
             val profile = VehicleDisplayProfileStore.load(this)
@@ -2517,11 +2817,22 @@ class MiniActivity : ComponentActivity() {
         }
         if (::carlifeSourceSummary.isInitialized) {
             val profile = VehicleDisplayProfileStore.load(this)
-            val source = profile.sourceRequest
-            carlifeSourceSummary.text =
+            val selectedInstrument = InstrumentProjectionProfiles.selected(this)
+            val source = InstrumentProjectionProfiles.resolvedCarLifeSource(this)
+            carlifeSourceSummary.text = if (selectedInstrument.ninebotModel != null) {
+                val modelSource = CarlifeSourceResolutions.normalize(
+                    selectedInstrument.width,
+                    selectedInstrument.height,
+                )
+                "车机投屏：${source.label}" +
+                    (if (source == modelSource) "（${selectedInstrument.label} 默认）" else "（手动覆盖）") +
+                    "；" +
+                    "本地 CarLife：使用手机屏幕分辨率"
+            } else {
                 "车机投屏与模拟输出：${source.label}" +
-                (if (profile.sourceFollowsReported) "（跟随车机上报）" else "（手动覆盖）") +
-                "；本地 CarLife：使用手机屏幕分辨率"
+                    (if (profile.sourceFollowsReported) "（跟随车机上报）" else "（手动覆盖）") +
+                    "；本地 CarLife：使用手机屏幕分辨率"
+            }
         }
         if (::phoneRouteButton.isInitialized) renderAudioRouteButtons()
         if (::simulationStatus.isInitialized) {

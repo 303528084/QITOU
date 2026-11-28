@@ -22,6 +22,10 @@ object CarPlusLauncher {
     private const val XIAOMI_CARWITH_PACKAGE = "com.miui.carlink"
     private const val VIVO_CAR_PACKAGE = "com.vivo.car.networking"
     private const val VIVO_CAR_LAUNCHER_PACKAGE = "com.vivo.carlauncher"
+    private const val VIVO_CARLIFE_WLAN_ACTION =
+        "vivo.carlauncher.intent.action.CARLIFE_WLAN"
+    private const val VIVO_CARLIFE_WLAN_ACTIVITY =
+        "com.vivo.connectguide.activity.connect.CarLifeWlanConnectActivity"
     private const val HONOR_AUTO_PACKAGE = "com.hihonor.auto"
     private const val HONOR_AUTO_MANAGER_ACTIVITY =
         "com.hihonor.auto.settings.ManagerActivity"
@@ -54,6 +58,13 @@ object CarPlusLauncher {
         isHonorDevice() &&
             isInstalled(context, CARLIFE_PLUS_PACKAGE) &&
             isInstalled(context, HONOR_AUTO_PACKAGE)
+
+    fun canUseVivoCar(context: Context): Boolean =
+        isVivoDevice() && isInstalled(context, VIVO_CAR_PACKAGE)
+
+    fun canUseVivoLocalPresentation(context: Context): Boolean =
+        canUseVivoCar(context) &&
+            isInstalled(context, VIVO_CAR_LAUNCHER_PACKAGE)
 
     fun connectedHostLabel(context: Context): String = when {
         canUseHonorLocalPresentation(context) -> "荣耀车联"
@@ -107,6 +118,50 @@ object CarPlusLauncher {
         }
     }
 
+    /**
+     * Opens vivo's dedicated Baidu CarLife+ Wi-Fi Direct page.
+     *
+     * This is the closest vivo equivalent of Honor's CarLife manager page. The launcher
+     * creates the phone-side CarLife session and virtual display; "CarLifeCarWifiConnectActivity"
+     * is a different mode that connects the phone to the car's hotspot.
+     */
+    fun launchVivoLocalPresentation(context: Context, log: (String) -> Unit): Boolean {
+        if (!isInstalled(context, VIVO_CAR_LAUNCHER_PACKAGE)) {
+            log("[CAR+] vivo 车载 launcher 未安装，无法打开 CarLife Wi-Fi Direct 页")
+            return false
+        }
+        val attempts = listOf(
+            Intent(VIVO_CARLIFE_WLAN_ACTION).apply {
+                component = ComponentName(
+                    VIVO_CAR_LAUNCHER_PACKAGE,
+                    VIVO_CARLIFE_WLAN_ACTIVITY,
+                )
+            },
+            Intent(VIVO_CARLIFE_WLAN_ACTION),
+        )
+        for ((index, intent) in attempts.withIndex()) {
+            try {
+                intent.addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED,
+                )
+                context.startActivity(intent)
+                log(
+                    "[CAR+] opened vivo CarLife Wi-Fi Direct page " +
+                        "(${if (index == 0) "explicit" else "action"})",
+                )
+                return true
+            } catch (error: Exception) {
+                log(
+                    "[CAR+] vivo CarLife Wi-Fi Direct page rejected " +
+                        "(${if (index == 0) "explicit" else "action"}): " +
+                        error.javaClass.simpleName,
+                )
+            }
+        }
+        return false
+    }
+
     fun restartInstalledHosts(context: Context, log: (String) -> Unit) {
         val packages = buildList {
             addAll(orderedHosts().map { it.packageName })
@@ -132,6 +187,11 @@ object CarPlusLauncher {
     fun launch(context: Context, log: (String) -> Unit): Boolean {
         if (canUseHonorLocalPresentation(context)) {
             return launchHonorLocalPresentation(context, log)
+        }
+        if (canUseVivoLocalPresentation(context) &&
+            launchVivoLocalPresentation(context, log)
+        ) {
+            return true
         }
         if (isCarLifeLoopbackReady()) {
             log("[CAR+] existing phone-side CarLife engine detected; keeping current screen")
@@ -164,6 +224,32 @@ object CarPlusLauncher {
                         "[CAR+] CarLife+ enhanced host rejected: " +
                             error.javaClass.simpleName,
                     )
+                }
+            }
+
+            if (pkg == VIVO_CAR_LAUNCHER_PACKAGE) {
+                val known = listOf(
+                    "com.vivo.carlauncher.activity.CarLauncherActivity",
+                )
+                for (activity in known) {
+                    try {
+                        context.startActivity(
+                            Intent().apply {
+                                component = ComponentName(pkg, activity)
+                                addFlags(
+                                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                                        Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED,
+                                )
+                            },
+                        )
+                        log("[CAR+] launched vivo CarLauncherActivity")
+                        return true
+                    } catch (error: Exception) {
+                        log(
+                            "[CAR+] vivo launcher entry rejected: " +
+                                error.javaClass.simpleName,
+                        )
+                    }
                 }
             }
 

@@ -15,10 +15,15 @@ class MiniVideoPipeline(
     sourceWidth: Int = 1280,
     sourceHeight: Int = 480,
 ) {
+    data class EncodedAccessUnit(
+        val data: ByteArray,
+        val keyFrame: Boolean,
+    )
+
     @Volatile private var sourceWidth = sourceWidth
     @Volatile private var sourceHeight = sourceHeight
     private val compositor = AaCompositor(log)
-    private val frames = LinkedBlockingDeque<ByteArray>(8)
+    private val frames = LinkedBlockingDeque<EncodedAccessUnit>(8)
     @Volatile private var codec: MediaCodec? = null
     @Volatile private var inputSurface: Surface? = null
     @Volatile private var running = false
@@ -142,6 +147,22 @@ class MiniVideoPipeline(
         compositor.updateCanvasLayout(fit, insets)
     }
 
+    fun configureFrameSurface(
+        width: Int,
+        height: Int,
+        surface: Surface,
+        fit: ScreenFit = ScreenFit.FIT,
+        insets: CanvasInsets = CanvasInsets(),
+    ) {
+        // JPEG is the actual output, not the optional simulation-page preview. Keeping it in the
+        // output slot also preserves redraws with the phone preview detached or in the background.
+        compositor.setOutput(surface, width, height, sourceWidth, sourceHeight, fit, insets)
+        log("[MINI] direct frame surface ${width}x$height fit=$fit")
+    }
+
+    fun clearFrameSurface(surface: Surface, onDetached: () -> Unit) =
+        compositor.clearFrameOutput(surface, onDetached)
+
     fun attachPreview(surface: Surface, width: Int, height: Int) {
         compositor.setPreview(surface, width, height)
     }
@@ -168,7 +189,9 @@ class MiniVideoPipeline(
         requestKeyframe("bike attached")
     }
 
-    fun pollFrame(timeoutMs: Long): ByteArray? =
+    fun pollFrame(timeoutMs: Long): ByteArray? = pollAccessUnit(timeoutMs)?.data
+
+    fun pollAccessUnit(timeoutMs: Long): EncodedAccessUnit? =
         try {
             frames.pollFirst(timeoutMs, TimeUnit.MILLISECONDS)
         } catch (_: InterruptedException) {
@@ -264,6 +287,10 @@ class MiniVideoPipeline(
                 }
                 setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 900_000L)
                 setInteger(MediaFormat.KEY_LATENCY, 1)
+                setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
+                runCatching {
+                    setInteger(MediaFormat.KEY_PREPEND_HEADER_TO_SYNC_FRAMES, 1)
+                }
             }
             codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             val surface = codec.createInputSurface()
@@ -299,10 +326,14 @@ class MiniVideoPipeline(
                             val key = info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0
                             if (!awaitKeyframe || key) {
                                 if (key) awaitKeyframe = false
-                                val accessUnit = if (key && codecConfig != null) codecConfig!! + bytes else bytes
-                                if (!frames.offerLast(accessUnit)) {
+                                val config = codecConfig?.let(::normalizeAnnexB)
+                                val accessUnit = normalizeAnnexB(
+                                    if (key && config != null) config + bytes else bytes,
+                                )
+                                val encoded = EncodedAccessUnit(accessUnit, key)
+                                if (!frames.offerLast(encoded)) {
                                     frames.pollFirst()
-                                    frames.offerLast(accessUnit)
+                                    frames.offerLast(encoded)
                                 }
                             }
                         }
@@ -315,6 +346,41 @@ class MiniVideoPipeline(
                 }
             }
         }
+    }
+
+    private fun normalizeAnnexB(data: ByteArray): ByteArray {
+        if (hasAnnexBStartCode(data)) return data
+        var offset = 0
+        val output = java.io.ByteArrayOutputStream(data.size + 16)
+        while (offset < data.size) {
+            if (offset + 4 > data.size) return data
+            val length =
+                ((data[offset].toInt() and 0xff) shl 24) or
+                    ((data[offset + 1].toInt() and 0xff) shl 16) or
+                    ((data[offset + 2].toInt() and 0xff) shl 8) or
+                    (data[offset + 3].toInt() and 0xff)
+            offset += 4
+            if (length <= 0 || offset + length > data.size) return data
+            output.write(byteArrayOf(0, 0, 0, 1))
+            output.write(data, offset, length)
+            offset += length
+        }
+        return output.toByteArray()
+    }
+
+    private fun hasAnnexBStartCode(data: ByteArray): Boolean {
+        var index = 0
+        while (index + 3 < data.size) {
+            if (data[index] == 0.toByte() &&
+                data[index + 1] == 0.toByte() &&
+                (data[index + 2] == 1.toByte() ||
+                    (data[index + 2] == 0.toByte() && data[index + 3] == 1.toByte()))
+            ) {
+                return true
+            }
+            index++
+        }
+        return false
     }
 
     fun stop() {

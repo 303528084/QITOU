@@ -45,6 +45,7 @@ class AaCompositor(private val log: (String) -> Unit) {
     private var eglConfig: EGLConfig? = null
     private var pbuffer: EGLSurface = EGL14.EGL_NO_SURFACE   // keeps a current surface before output exists
     private var windowSurface: EGLSurface = EGL14.EGL_NO_SURFACE
+    private var outputTarget: Surface? = null
 
     // Optional second render target: an in-app phone preview (HudViewActivity). The same decoded AA
     // frame is drawn — aspect-fit — into this surface so the rider can watch/drive the dash from the
@@ -151,7 +152,9 @@ class AaCompositor(private val log: (String) -> Unit) {
                 cropV = 1f
                 surfaceTexture = SurfaceTexture(textureId)
                 surfaceTexture.setDefaultBufferSize(bufW, bufH)
-                surfaceTexture.setOnFrameAvailableListener({ handler.post { onFrame() } }, handler)
+                // The listener already runs on the GL handler. Posting it again queues stale
+                // updateTexImage calls behind surface/layout work when the decoder runs at 60fps.
+                surfaceTexture.setOnFrameAvailableListener({ onFrame() }, handler)
                 inputSurface = Surface(surfaceTexture)
                 handler.postDelayed(keepAlive, KEEPALIVE_TICK_MS)
                 val kind = if (mirrorBuf) "mirror capture" else "AA decoder"
@@ -214,6 +217,7 @@ class AaCompositor(private val log: (String) -> Unit) {
                     throw IllegalStateException("EGL encoder surface creation failed")
                 }
                 windowSurface = created
+                outputTarget = encoderSurface
                 canvasW = cw; canvasH = ch; srcW = sw; srcH = sh; fitMode = fit
                 safeInsets = insets
                 computeViewport()
@@ -226,6 +230,23 @@ class AaCompositor(private val log: (String) -> Unit) {
         }
     }
 
+    /** Detach a direct-frame consumer before its ImageReader is closed. */
+    fun clearFrameOutput(surface: Surface, onDetached: () -> Unit) {
+        val accepted = handler.post {
+            try {
+                if (outputTarget === surface && windowSurface != EGL14.EGL_NO_SURFACE) {
+                    EGL14.eglMakeCurrent(eglDisplay, pbuffer, pbuffer, eglContext)
+                    EGL14.eglDestroySurface(eglDisplay, windowSurface)
+                    windowSurface = EGL14.EGL_NO_SURFACE
+                    outputTarget = null
+                }
+            } finally {
+                onDetached()
+            }
+        }
+        if (!accepted) onDetached()
+    }
+
     fun updateCanvasLayout(fit: ScreenFit, insets: CanvasInsets) {
         handler.post {
             fitMode = fit
@@ -236,6 +257,32 @@ class AaCompositor(private val log: (String) -> Unit) {
                     "draw rect=${vpW}x$vpH @($vpX,$vpY)",
             )
             if (hasContent) safeDrawFrame("layout update")
+        }
+    }
+
+    /** Configure a canvas without an encoder, for direct frame-surface consumers such as JPEG RTP. */
+    fun setCanvasLayout(
+        cw: Int,
+        ch: Int,
+        sw: Int,
+        sh: Int,
+        fit: ScreenFit,
+        insets: CanvasInsets,
+    ) {
+        handler.post {
+            canvasW = cw
+            canvasH = ch
+            srcW = sw
+            srcH = sh
+            fitMode = fit
+            safeInsets = insets
+            computeViewport()
+            computeBikePreviewRect()
+            log(
+                "[COMPOSITOR] canvas-only output set canvas=${cw}x$ch " +
+                    "src=${sw}x$sh fit=$fit",
+            )
+            if (hasContent) safeDrawFrame("canvas-only layout")
         }
     }
 
@@ -475,7 +522,9 @@ class AaCompositor(private val log: (String) -> Unit) {
      */
     private val keepAlive = object : Runnable {
         override fun run() {
-            if (hasContent && (windowSurface != EGL14.EGL_NO_SURFACE || previewSurface != EGL14.EGL_NO_SURFACE)) {
+            if (hasContent && (windowSurface != EGL14.EGL_NO_SURFACE ||
+                    previewSurface != EGL14.EGL_NO_SURFACE ||
+                    bikePreviewSurface != EGL14.EGL_NO_SURFACE)) {
                 val idleMs = android.os.SystemClock.uptimeMillis() - lastDrawMs
                 if (pendingFrame && idleMs >= minFrameIntervalMs) {
                     // Flush the last coalesced live frame so motion doesn't stall at the cap.

@@ -7,6 +7,8 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
 import android.graphics.drawable.Icon
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
@@ -18,11 +20,13 @@ import android.widget.Toast
 import app.qitou.bridge.carplus.CarPlusLauncher
 import app.qitou.bridge.carplus.CarLifeReceiver
 import app.qitou.bridge.carplus.CarPlusVideoReceiver
+import java.net.Inet4Address
 
 class CarPlusBridgeService : Service() {
     private var pipeline: MiniVideoPipeline? = null
     private var receiver: CarLifeReceiver? = null
     private var motoLink: MotoLink? = null
+    private var ninebotOutput: NinebotOutput? = null
     private var audioPlayer: MotoAudioPlayer? = null
     private var bluetoothKeeper: BluetoothA2dpKeeper? = null
     private var videoLive = false
@@ -141,13 +145,24 @@ class CarPlusBridgeService : Service() {
 
     private fun startBridge() {
         if (stopRequested || MiniState.running) return
+        NinebotOutput.closeActive()
         MiniState.running = true
         MiniState.serviceActive = true
         MiniState.resetVideoCodecs()
         MiniState.update("正在启动手机车联接收")
         val pipe = MiniVideoPipeline(MiniState::log)
         pipe.start()
-        pipe.setFrameCap(VideoFrameRate.MAX_FPS)
+        val instrumentProfile = if (sourceOnly) {
+            null
+        } else {
+            InstrumentProjectionProfiles.selected(applicationContext)
+        }
+        instrumentProfile?.let {
+            MiniState.log(
+                "[LINK] selected ${it.transport} ${it.width}x${it.height}@${it.fps}",
+            )
+        }
+        pipe.setFrameCap(instrumentProfile?.fps ?: VideoFrameRate.MAX_FPS)
         pipeline = pipe
         MiniRuntime.pipeline = pipe
         audioPlayer = MotoAudioPlayer(applicationContext, MiniState::log)
@@ -159,6 +174,7 @@ class CarPlusBridgeService : Service() {
         } else {
             null
         }
+        InstrumentProjectionProfiles.syncSelectedCarLifeSource(applicationContext)
         val displayProfile = VehicleDisplayProfileStore.load(applicationContext)
         val sourceRequest = if (localCarLife) {
             LocalCarLifeDisplay.sourceForScreen(
@@ -190,13 +206,26 @@ class CarPlusBridgeService : Service() {
             if (!videoLive) {
                 videoLive = true
                 if (!sourceOnly && motoLink?.isRunning != true) {
-                    runCatching { motoLink?.stop() }
-                    motoLink = MotoLink(
-                        context = applicationContext,
-                        pipeline = pipe,
-                        log = MiniState::log,
-                        onCarLifeSourceChanged = ::notifyReportedCarLifeSource,
-                    ).also { it.start() }
+                    when (instrumentProfile?.transport) {
+                        InstrumentTransport.NINEBOT_RTP ->
+                            if (ninebotOutput?.isRunning != true) {
+                                startNinebotOutput(pipe, instrumentProfile)
+                            }
+                        InstrumentTransport.NINEBOT_KCP,
+                        InstrumentTransport.NINEBOT_JPEG_RTP ->
+                            if (ninebotOutput?.isRunning != true) {
+                                startNinebotOutput(pipe, instrumentProfile)
+                            }
+                        InstrumentTransport.MOTOPLAY_PXC, null -> {
+                            runCatching { motoLink?.stop() }
+                            motoLink = MotoLink(
+                                context = applicationContext,
+                                pipeline = pipe,
+                                log = MiniState::log,
+                                onCarLifeSourceChanged = ::notifyReportedCarLifeSource,
+                            ).also { it.start() }
+                        }
+                    }
                 }
                 if (localCarLife) {
                     val screen = LocalCarLifeDisplay.sourceForScreen(
@@ -216,8 +245,9 @@ class CarPlusBridgeService : Service() {
                     )
                 } else if (sourceOnly) {
                     val profile = VehicleDisplayProfileStore.load(applicationContext)
+                    val preset = InstrumentProjectionProfiles.selected(applicationContext)
                     val reported = VehicleDisplayProfileStore.loadReportedCanvas(applicationContext)
-                        ?: (800 to 386)
+                        ?: (preset.width to preset.height)
                     val output = profile.resolveOutput(reported.first, reported.second)
                     pipeline?.configureBikeCanvas(
                         output.first,
@@ -235,6 +265,17 @@ class CarPlusBridgeService : Service() {
                     updateNotification(
                         "车机输出预览 · ${MiniState.outputWidth}×${MiniState.outputHeight}",
                         "本地诊断",
+                    )
+                } else if (instrumentProfile?.ninebotModel != null) {
+                    MiniState.update(
+                        "Ninebot 投送 · ${instrumentProfile.width}×" +
+                            "${instrumentProfile.height}@${instrumentProfile.fps}",
+                    )
+                    MiniState.setCar("Ninebot 投送已启动", Stage.OK)
+                    updateNotification(
+                        "Ninebot RTP · ${instrumentProfile.width}×" +
+                            "${instrumentProfile.height}@${instrumentProfile.fps}",
+                        "Ninebot RTP",
                     )
                 } else {
                     MiniState.update("手机车联画面已接收 · 等待车机画布")
@@ -255,6 +296,11 @@ class CarPlusBridgeService : Service() {
                 audioPlayer?.write(isTts, pcm, rate, channels)
             }
 
+        // Reserve the JPEG ports as soon as the vehicle route is ready. Waiting for CarLife to
+        // finish its handshake lets the official navigation app acquire them in the meantime.
+        if (instrumentProfile?.transport == InstrumentTransport.NINEBOT_JPEG_RTP) {
+            startNinebotOutput(pipe, instrumentProfile)
+        }
         receiver = CarPlusVideoReceiver(
             context = applicationContext,
             surface = input,
@@ -273,9 +319,71 @@ class CarPlusBridgeService : Service() {
         }
     }
 
+    private fun startNinebotOutput(
+        pipe: MiniVideoPipeline,
+        profile: InstrumentProjectionProfile,
+    ) {
+        NinebotOutput.closeActive()
+        val route = resolveProjectionRoute()
+        if (route == null) {
+            MiniState.update("Ninebot 投送等待 Wi-Fi 路由")
+            MiniState.setPxc("Ninebot RTP · 等待 Wi-Fi 路由", Stage.WAIT)
+            return
+        }
+        try {
+            if (profile.transport != InstrumentTransport.NINEBOT_JPEG_RTP) {
+                pipe.configureBikeCanvas(
+                    width = profile.width,
+                    height = profile.height,
+                    fit = ScreenFit.FIT,
+                    insets = CanvasInsets(),
+                    fps = profile.fps,
+                )
+            }
+            MiniState.setOutputSize(profile.width, profile.height, profile.label)
+            MiniState.setCar("${profile.label} 投送已启动", Stage.OK)
+            MiniState.update("${profile.label} · ${profile.width}×${profile.height}@${profile.fps}")
+            runCatching { ninebotOutput?.stop() }
+            ninebotOutput = NinebotOutput(
+                profile = profile,
+                pipeline = pipe,
+                route = route,
+                log = MiniState::log,
+                routeProvider = ::resolveProjectionRoute,
+            ).also { it.start() }
+        } catch (error: Exception) {
+            MiniState.log(
+                "[NINEBOT] start failed: ${error.javaClass.simpleName}: ${error.message}",
+            )
+            MiniState.setPxc("Ninebot RTP 启动失败", Stage.ERROR)
+            MiniState.update("Ninebot RTP 启动失败")
+        }
+    }
+
+    private fun resolveProjectionRoute(): MotoP2p.Route? {
+        val vehicle = MotoVehiclePrefs.load(this) ?: return null
+        MotoP2p.retainedUsableRoute(vehicle.ssid)?.let { return it }
+        if (!MotoWifi.isConnectedToVehicle(applicationContext, vehicle.ssid)) return null
+        val cm = getSystemService(ConnectivityManager::class.java)
+        val network = MotoWifi.network ?: cm.activeNetwork ?: return null
+        val capabilities = cm.getNetworkCapabilities(network) ?: return null
+        if (!capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return null
+        val properties = cm.getLinkProperties(network) ?: return null
+        val local = properties.linkAddresses.firstOrNull {
+            it.address is Inet4Address && !it.address.isLoopbackAddress
+        }?.address as? Inet4Address ?: return null
+        val remote = properties.routes.firstOrNull { it.isDefaultRoute }
+            ?.gateway as? Inet4Address ?: return null
+        val interfaceName = properties.interfaceName ?: return null
+        return MotoP2p.Route(interfaceName, local, remote, network)
+    }
+
     private fun notifyReportedCarLifeSource(source: CarlifeSourceResolution) {
         main.post {
             if (stopRequested || !MiniState.serviceActive) return@post
+            if (InstrumentProjectionProfiles.selected(applicationContext).ninebotModel != null) {
+                return@post
+            }
             MiniState.log(
                 "[CAR+] reported CarLife source ${source.label} saved for next reconnect",
             )
@@ -382,6 +490,12 @@ class CarPlusBridgeService : Service() {
         }
         motoLink = null
         try {
+            ninebotOutput?.stop()
+        } catch (_: Exception) {
+        }
+        ninebotOutput = null
+        NinebotOutput.closeActive()
+        try {
             audioPlayer?.stop()
         } catch (_: Exception) {
         }
@@ -394,6 +508,7 @@ class CarPlusBridgeService : Service() {
         runCatching {
             MotoWifi.release(getSystemService(android.net.ConnectivityManager::class.java))
         }
+        MotoP2p.releaseRetainedConnection()
         try {
             pipeline?.stop()
         } catch (_: Exception) {

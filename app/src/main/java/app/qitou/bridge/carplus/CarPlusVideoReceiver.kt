@@ -135,10 +135,13 @@ class CarPlusVideoReceiver(
                                 "tap 开始连接 on the phone CarConnect page",
                         )
                         MiniState.setCar(
-                            if (CarPlusLauncher.canUseHonorLocalPresentation(context)) {
-                                "请在荣耀车联中点击“开始连接”"
-                            } else {
-                                "未找到手机车联 CarLife 服务，请完成 CarLife 无线连接"
+                            when {
+                                CarPlusLauncher.canUseHonorLocalPresentation(context) ->
+                                    "请在荣耀车联中点击“开始连接”"
+                                CarPlusLauncher.canUseVivoLocalPresentation(context) ->
+                                    "请在 vivo 车联中点击“开始连接”"
+                                else ->
+                                    "未找到手机车联 CarLife 服务，请完成 CarLife 无线连接"
                             },
                             Stage.ERROR,
                         )
@@ -156,8 +159,17 @@ class CarPlusVideoReceiver(
                                 "荣耀车联未进入投送状态，请重新打开连接页",
                                 Stage.ERROR,
                             )
+                        startupWarned && CarPlusLauncher.canUseVivoLocalPresentation(context) ->
+                            MiniState.setCar(
+                                "vivo 车联未进入投送状态，请重新打开连接页",
+                                Stage.ERROR,
+                            )
                         CarPlusLauncher.canUseHonorLocalPresentation(context) -> MiniState.setCar(
                             "荣耀车联 · 等待点击“开始连接”",
+                            Stage.WAIT,
+                        )
+                        CarPlusLauncher.canUseVivoLocalPresentation(context) -> MiniState.setCar(
+                            "vivo 车联 · 等待点击“开始连接”",
                             Stage.WAIT,
                         )
                         else -> MiniState.setCar("等待手机车联 CarLife 服务", Stage.WAIT)
@@ -229,10 +241,12 @@ class CarPlusVideoReceiver(
             log("[CAR+] probing phone-side CarLife loopback ports…")
         }
         MiniState.setCar(
-            if (CarPlusLauncher.canUseHonorLocalPresentation(context)) {
-                "荣耀车联 · 等待点击“开始连接”"
-            } else {
-                "正在寻找手机车联 CarLife 服务"
+            when {
+                CarPlusLauncher.canUseHonorLocalPresentation(context) ->
+                    "荣耀车联 · 等待点击“开始连接”"
+                CarPlusLauncher.canUseVivoLocalPresentation(context) ->
+                    "vivo 车联 · 等待点击“开始连接”"
+                else -> "正在寻找手机车联 CarLife 服务"
             },
             Stage.WAIT,
         )

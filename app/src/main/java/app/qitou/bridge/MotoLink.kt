@@ -11,6 +11,7 @@ import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.InputStream
 import java.io.OutputStream
+import java.net.BindException
 import java.net.InetAddress
 import java.net.Inet4Address
 import java.net.InetSocketAddress
@@ -22,7 +23,7 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.concurrent.thread
 
-/** Narrow EasyConn/PXC implementation for the 450MT MotoPlay path. */
+/** Narrow EasyConn/PXC implementation shared by CFMOTO-family MotoPlay vehicles. */
 class MotoLink(
     private val context: Context,
     private val pipeline: MiniVideoPipeline,
@@ -36,9 +37,12 @@ class MotoLink(
     private val phoneUuid = UUID.randomUUID().toString()
     private val cycleLock = Any()
     private val rearming = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val consecutiveBindFailures = java.util.concurrent.atomic.AtomicInteger(0)
     @Volatile private var network: Network? = null
     @Volatile private var gateway: Inet4Address? = null
     @Volatile private var localIp: Inet4Address? = null
+    @Volatile private var p2pInterface: String? = null
+    @Volatile private var lastBindFailurePort: Int? = null
     @Volatile private var captureSeen = false
     @Volatile private var frames = 0
     @Volatile private var lastBikeAt = 0L
@@ -66,8 +70,14 @@ class MotoLink(
                 supervisor()
             } catch (error: Exception) {
                 log("[PXC] start failed: ${error.javaClass.simpleName}: ${error.message}")
-                MiniState.update("PXC 启动失败")
-                MiniState.setPxc("PXC 启动失败", Stage.ERROR)
+                val port = lastBindFailurePort
+                if (error is BindException && port != null) {
+                    MiniState.update("PXC 端口 $port 被占用，正在退避重试")
+                    MiniState.setPxc("PXC 端口 $port 被占用，将退避重试", Stage.ERROR)
+                } else {
+                    MiniState.update("PXC 启动失败")
+                    MiniState.setPxc("PXC 启动失败", Stage.ERROR)
+                }
                 synchronized(cycleLock) { closeBikeConnections() }
                 supervisor()
             }
@@ -75,6 +85,20 @@ class MotoLink(
     }
 
     private fun bindActiveBikeNetwork(): Boolean {
+        val p2pRoute = MotoP2p.retainedUsableRoute()
+        if (p2pRoute != null) {
+            network = p2pRoute.network
+            gateway = p2pRoute.remoteAddress
+            localIp = p2pRoute.localAddress
+            p2pInterface = p2pRoute.interfaceName
+            log(
+                "[PXC] using P2P iface=${p2pRoute.interfaceName} " +
+                    "local=${p2pRoute.localAddress.hostAddress} " +
+                    "bike=${p2pRoute.remoteAddress.hostAddress}",
+            )
+            return true
+        }
+        p2pInterface = null
         val cm = context.getSystemService(ConnectivityManager::class.java)
         val net = MotoWifi.network ?: cm.activeNetwork ?: return false
         val caps = cm.getNetworkCapabilities(net) ?: return false
@@ -125,11 +149,34 @@ class MotoLink(
             if (!running.get()) return
             for (port in LISTEN_PORTS) {
                 if (!running.get()) break
-                val server = ServerSocket().apply {
-                    reuseAddress = true
-                    bind(InetSocketAddress(ip, port), 50)
+                val server = ServerSocket()
+                try {
+                    server.reuseAddress = true
+                    log("[PXC] bind attempt :$port on ${ip.hostAddress}")
+                    server.bind(InetSocketAddress(ip, port), 50)
+                } catch (error: Exception) {
+                    runCatching { server.close() }
+                    val attempts = if (error is BindException) {
+                        consecutiveBindFailures.incrementAndGet()
+                    } else {
+                        consecutiveBindFailures.get()
+                    }
+                    log(
+                        "[PXC] bind failed :$port on ${ip.hostAddress} " +
+                            "attempt=$attempts retry=${error.javaClass.simpleName}: " +
+                            (error.message ?: "no message"),
+                    )
+                    if (error is BindException) {
+                        lastBindFailurePort = port
+                        MiniState.setPxc("PXC 端口 $port 被占用，正在退避重试", Stage.ERROR)
+                        MiniState.update("PXC 端口 $port 被占用，正在检查占用方")
+                        PxcPortDiagnostics.describe(context, port).forEach { line -> log(line) }
+                    }
+                    closeBikeConnections()
+                    throw error
                 }
                 servers += server
+                log("[PXC] bound :$port on ${ip.hostAddress}")
                 thread(name = "pw-accept-$port", isDaemon = true) {
                     while (running.get()) {
                         val socket = try {
@@ -172,6 +219,8 @@ class MotoLink(
                     }
                 }
             }
+            consecutiveBindFailures.set(0)
+            lastBindFailurePort = null
         }
         if (!running.get()) return
         log("[PXC] listening ${LISTEN_PORTS.joinToString()} on ${ip.hostAddress}")
@@ -181,13 +230,15 @@ class MotoLink(
     private fun clientCount(): Int = synchronized(clients) { clients.size }
 
     private fun probe() {
-        val net = network ?: return
         val bike = gateway ?: return
         lastProbeAt = SystemClock.elapsedRealtime()
         repeat(4) { attempt ->
             if (!running.get()) return
             try {
-                val socket = net.socketFactory.createSocket()
+                val socket = network?.socketFactory?.createSocket()
+                    ?: Socket().apply {
+                        bind(InetSocketAddress(localIp, 0))
+                    }
                 socket.connect(InetSocketAddress(bike, PORT_PROBE), 2500)
                 socket.soTimeout = 3500
                 val json = """{"phoneType":"Android","packageName":"com.cfmoto.cfmotointernational"}"""
@@ -201,7 +252,13 @@ class MotoLink(
                     return
                 }
             } catch (error: Exception) {
-                log("[PXC] probe ${attempt + 1} failed: ${error.javaClass.simpleName}")
+                log(
+                    "[PXC] probe ${attempt + 1} failed " +
+                        "target=${bike.hostAddress}:$PORT_PROBE " +
+                        "local=${localIp?.hostAddress ?: "?"} " +
+                        "iface=${p2pInterface ?: "wifi"}: " +
+                        error.javaClass.simpleName,
+                )
             }
             Thread.sleep(700L * (attempt + 1))
         }
@@ -243,6 +300,10 @@ class MotoLink(
         val huid = bike?.optString("HUID")?.ifBlank { null }
         val keys = bike?.keys()?.asSequence()?.sorted()?.joinToString(",").orEmpty()
         if (keys.isNotEmpty()) log("[PXC] bike CLIENT_INFO keys=$keys")
+        val carBrand = bike?.optString("carBrand")?.ifBlank { null }
+        val carModel = bike?.optString("carModel")?.ifBlank { null }
+        val productType = bike?.optString("productType")?.ifBlank { null }
+        val selectedVehicle = MotoVehiclePrefs.load(context)?.displayName?.ifBlank { null }
         val reply = JSONObject().apply {
             put("pxcVersion", "1.0.2")
             put("phoneUUID", phoneUuid)
@@ -262,7 +323,13 @@ class MotoLink(
             put("appVersionFingerPrint", "qitou-mvp")
         }
         PxcFrame(PxcFrame.CMD_CLIENT_INFO_RLY, reply.toString().toByteArray()).write(out)
-        log("[PXC] CLIENT_INFO → 450MT profile")
+        log(
+            "[PXC] CLIENT_INFO vehicle=" +
+                (selectedVehicle ?: "unknown") +
+                " brand=" + (carBrand ?: "unknown") +
+                " model=" + (carModel ?: "unknown") +
+                " productType=" + (productType ?: "unknown"),
+        )
     }
 
     private fun replyCheckSn(frame: PxcFrame, out: OutputStream) {
@@ -431,25 +498,35 @@ class MotoLink(
                 Thread.sleep(2_000)
                 if (!running.get()) return
                 val now = SystemClock.elapsedRealtime()
-                val cm = context.getSystemService(ConnectivityManager::class.java)
-                val active = MotoWifi.network
-                val activeCaps = active?.let(cm::getNetworkCapabilities)
-                if (activeCaps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) != true) {
-                    MiniState.setPxc("等待车机 Wi-Fi", Stage.WAIT)
-                    continue
-                }
-                val props = active?.let(cm::getLinkProperties)
-                val currentIp = props?.linkAddresses
-                    ?.map(LinkAddress::getAddress)
-                    ?.filterIsInstance<Inet4Address>()
-                    ?.firstOrNull { !it.isLoopbackAddress }
-                if (currentIp == null) {
-                    rearm("Wi-Fi lost", 2_000L)
-                    continue
-                }
-                if (localIp == null || currentIp.hostAddress != localIp?.hostAddress) {
-                    rearm("Wi-Fi address changed", 500L)
-                    continue
+                val p2pRoute = MotoP2p.retainedUsableRoute()
+                if (p2pRoute != null) {
+                    if (localIp?.hostAddress != p2pRoute.localAddress.hostAddress ||
+                        gateway?.hostAddress != p2pRoute.remoteAddress.hostAddress
+                    ) {
+                        rearm("P2P address changed", 500L)
+                        continue
+                    }
+                } else {
+                    val cm = context.getSystemService(ConnectivityManager::class.java)
+                    val active = MotoWifi.network
+                    val activeCaps = active?.let(cm::getNetworkCapabilities)
+                    if (activeCaps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) != true) {
+                        MiniState.setPxc("等待车机 Wi-Fi", Stage.WAIT)
+                        continue
+                    }
+                    val props = active?.let(cm::getLinkProperties)
+                    val currentIp = props?.linkAddresses
+                        ?.map(LinkAddress::getAddress)
+                        ?.filterIsInstance<Inet4Address>()
+                        ?.firstOrNull { !it.isLoopbackAddress }
+                    if (currentIp == null) {
+                        rearm("Wi-Fi lost", 2_000L)
+                        continue
+                    }
+                    if (localIp == null || currentIp.hostAddress != localIp?.hostAddress) {
+                        rearm("Wi-Fi address changed", 500L)
+                        continue
+                    }
                 }
                 val listenerClosed = synchronized(cycleLock) {
                     servers.isEmpty() || servers.any { it.isClosed }
@@ -490,16 +567,31 @@ class MotoLink(
         if (!running.get() || !rearming.compareAndSet(false, true)) return
         thread(name = "pxc-rearm", isDaemon = true) {
             try {
-                log("[PXC] re-arm: $reason")
-                MiniState.setPxc("车机链路重连：$reason", Stage.WAIT)
+                val retryDelay = rearmDelay(delayMs)
+                val bindFailures = consecutiveBindFailures.get()
+                log(
+                    "[PXC] re-arm: $reason; waiting=${retryDelay}ms " +
+                        "bindFailures=$bindFailures",
+                )
+                MiniState.setPxc(
+                    if (bindFailures > 0) {
+                        "PXC 端口重试 · 等待 ${retryDelay / 1_000} 秒"
+                    } else {
+                        "车机链路重连：$reason"
+                    },
+                    if (bindFailures > 0) Stage.ERROR else Stage.WAIT,
+                )
                 synchronized(cycleLock) {
                     closeBikeConnections()
                     captureSeen = false
                     frames = 0
-        negotiatedWidth = 0
-        negotiatedHeight = 0
+                    negotiatedWidth = 0
+                    negotiatedHeight = 0
                     lastPullAt = 0
-                    Thread.sleep(delayMs)
+                }
+                Thread.sleep(retryDelay)
+                if (!running.get()) return@thread
+                synchronized(cycleLock) {
                     if (!running.get()) return@synchronized
                     if (!bindActiveBikeNetwork()) {
                         MiniState.setPxc("等待车机 Wi-Fi", Stage.WAIT)
@@ -510,10 +602,29 @@ class MotoLink(
                 }
             } catch (error: Exception) {
                 log("[PXC] re-arm failed: ${error.javaClass.simpleName}: ${error.message}")
+                if (error is BindException) {
+                    val port = lastBindFailurePort
+                    MiniState.setPxc(
+                        if (port != null) {
+                            "PXC 端口 $port 仍被占用，稍后重试"
+                        } else {
+                            "PXC 端口仍被占用，稍后重试"
+                        },
+                        Stage.ERROR,
+                    )
+                }
             } finally {
                 rearming.set(false)
             }
         }
+    }
+
+    private fun rearmDelay(baseDelayMs: Long): Long {
+        val failures = consecutiveBindFailures.get()
+        if (failures <= 0) return baseDelayMs
+        val exponent = (failures - 1).coerceAtMost(4)
+        return (baseDelayMs.coerceAtLeast(1_000L) shl exponent)
+            .coerceAtMost(MAX_REARM_DELAY_MS)
     }
 
     private fun closeBikeConnections() {
@@ -557,6 +668,7 @@ class MotoLink(
         const val PORT_MEDIA = 10921
         const val PORT_CTRL = 10922
         const val PORT_PROBE = 10930
+        private const val MAX_REARM_DELAY_MS = 15_000L
         private val LISTEN_PORTS = intArrayOf(PORT_DATA, PORT_MEDIA, PORT_CTRL)
     }
 }
