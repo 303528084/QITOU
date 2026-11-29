@@ -86,7 +86,7 @@ object MotoWifi {
                     connecting = false
                     reconnectAttempts = 0
                     reconnectScheduled = false
-                    route.network?.let { runCatching { cm.bindProcessToNetwork(it) } }
+                    route.network?.let { runCatching { ProcessNetworkBinding.set(cm, it) } }
                     MiniState.setWifi("P2P 直连 · $ssid", Stage.OK)
                     main.post { readyCallback?.invoke() }
                 },
@@ -121,7 +121,7 @@ object MotoWifi {
             p2pSsid = null
             connecting = false
             reconnectAttempts = 0
-            runCatching { cm.bindProcessToNetwork(existing) }
+            runCatching { ProcessNetworkBinding.set(cm, existing) }
             MiniState.setWifi("Wi-Fi 已连接 ${vehicle.ssid}", Stage.OK)
             monitorWifi(app, vehicle.ssid, existing)
             main.post { readyCallback?.invoke() }
@@ -158,7 +158,7 @@ object MotoWifi {
                 connecting = false
                 reconnectAttempts = 0
                 reconnectScheduled = false
-                runCatching { cm.bindProcessToNetwork(net) }
+                runCatching { ProcessNetworkBinding.set(cm, net) }
                 MiniState.setWifi("Wi-Fi 已连接 ${vehicle.ssid}", Stage.OK)
                 MiniState.log("[WIFI] joined ${vehicle.ssid}")
                 main.post { readyCallback?.invoke() }
@@ -179,7 +179,7 @@ object MotoWifi {
                 network = null
                 requestedNetworkSsid = null
                 connecting = false
-                runCatching { cm.bindProcessToNetwork(null) }
+                runCatching { ProcessNetworkBinding.set(cm, null) }
                 MiniState.setWifi("车机 Wi-Fi 已断开", Stage.ERROR)
                 MiniState.log("[WIFI] ${vehicle.ssid} lost")
                 scheduleReconnect(app, "lost")
@@ -241,7 +241,7 @@ object MotoWifi {
         network = null
         wifiMonitor = null
         p2pRecovery = null
-        runCatching { cm?.bindProcessToNetwork(null) }
+        runCatching { ProcessNetworkBinding.set(cm, null) }
     }
 
     fun adoptExternalNetwork(
@@ -263,7 +263,7 @@ object MotoWifi {
         connecting = false
         reconnectAttempts = 0
         reconnectScheduled = false
-        if (external != null) runCatching { cm.bindProcessToNetwork(external) }
+        if (external != null) runCatching { ProcessNetworkBinding.set(cm, external) }
         MiniState.setWifi("P2P 直连 · $ssid", Stage.OK)
         MiniState.log("[P2P] network adopted for $ssid")
         return true
@@ -285,7 +285,7 @@ object MotoWifi {
         // Do not tear down the phone-side CarLife session merely because a group query timed out.
         if (context != null) {
             val cm = context.getSystemService(ConnectivityManager::class.java)
-            runCatching { cm.bindProcessToNetwork(null) }
+            runCatching { ProcessNetworkBinding.set(cm, null) }
             scheduleP2pRecovery(context.applicationContext, ssid, maintainGeneration)
         }
     }
@@ -306,7 +306,7 @@ object MotoWifi {
                     if (wanted()) {
                         network = route.network
                         val cm = context.getSystemService(ConnectivityManager::class.java)
-                        route.network?.let { runCatching { cm.bindProcessToNetwork(it) } }
+                        route.network?.let { runCatching { ProcessNetworkBinding.set(cm, it) } }
                         MiniState.setWifi("P2P 直连 · $actualSsid", Stage.OK)
                         MiniState.log("[P2P] existing vehicle group confirmed again")
                     }
