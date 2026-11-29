@@ -76,9 +76,14 @@ Release 同时提供 APK 的 SHA-256 校验文件。
 | OPPO Car+ 车联 | OPPO Find X8 Ultra / ColorOS 17 / Android 17，配合 CFMOTO 450MT 的完整 MotoPlay / PXC 链路已验证 |
 | 荣耀车联 + CarLife+ 增强版 | 荣耀 Magic8 Pro Air / MagicOS 11 已验证车联输入、预览、触控及投送连接；不同仪表仍需分别验证 |
 | vivo / iQOO 智能车载 | 已适配专用 CarLife Wi-Fi Direct 连接页；不代表已解决 iQOO + 九号仪表不出画的问题 |
-| 小米 CarWith 及其他手机 | 有对应应用入口识别或通用 CarLife 接收路径，尚未完成完整实机兼容验证 |
+| 小米 CarWith | Xiaomi 2405CPX3DC / Android 16，在 CarWith「CarLife → 无线连接」下配合 CFMOTO 450SR 5 寸 MotoPlay / PXC 仪表完成实车验证；其他小米机型仍需分别验证 |
+| 其他手机 | 有通用 CarLife 接收路径，尚未完成完整实机兼容验证 |
 
 骑投不附带上述厂商车联应用。可用功能取决于手机系统、车联应用版本和仪表固件。
+
+小米 CarWith 使用时请关闭其「竖屏显示」选项，并在 CarWith 内进入 **CarLife → 无线连接**；
+若保持竖屏镜像，手机发送端会输出 `432×768` 竖屏画面，仪表上会出现黑边或比例异常。
+CarWith 可能把 CarLife 协议端口绑定在 Wi-Fi / P2P 网卡地址上，骑投会同时探测回环和本机 IPv4 地址。
 
 ## 连接仪表
 

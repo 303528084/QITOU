@@ -13,7 +13,9 @@ import app.qitou.bridge.aa.VideoDecoder
 import java.io.DataInputStream
 import java.io.InputStream
 import java.io.OutputStream
+import java.net.Inet4Address
 import java.net.InetSocketAddress
+import java.net.NetworkInterface
 import java.net.Socket
 import java.util.ArrayDeque
 import java.util.concurrent.ConcurrentHashMap
@@ -24,7 +26,7 @@ import java.util.concurrent.TimeUnit
 import kotlin.concurrent.withLock
 
 /**
- * Connects to an installed phone-side CarLife host's loopback sender and feeds its
+ * Connects to an installed phone-side CarLife host's local sender and feeds its
  * H.264 stream into the
  * same decoder-to-compositor path previously used by Android Auto.
  */
@@ -53,6 +55,7 @@ class CarPlusVideoReceiver(
     private val running = AtomicBoolean(false)
     private val sessionDown = AtomicBoolean(false)
     private val sockets = ConcurrentHashMap<Int, Socket>()
+    @Volatile private var senderAddr: String? = null
     private val writeLock = Any()
     private val touchLock = ReentrantLock()
     private val touchReady = touchLock.newCondition()
@@ -237,8 +240,9 @@ class CarPlusVideoReceiver(
         starterScheduled = false
         readyFired = false
         videoDead = false
+        val addresses = senderAddresses()
         if (!loopbackMissLogged) {
-            log("[CAR+] probing phone-side CarLife loopback ports…")
+            log("[CAR+] probing phone-side CarLife ports on ${addresses.joinToString("/")}…")
         }
         MiniState.setCar(
             when {
@@ -252,14 +256,24 @@ class CarPlusVideoReceiver(
         )
 
         for (port in CarPlusProtocol.PORTS) {
-            try {
-                val socket = connectLoopback(port)
-                sockets[port] = socket
-            } catch (error: Exception) {
-                if (port == CarPlusProtocol.PORT_CMD) {
-                    if (!loopbackMissLogged) {
-                        loopbackMissLogged = true
-                        log("[CAR+] CarLife :$port not ready (${error.javaClass.simpleName})")
+            for (address in addresses) {
+                try {
+                    val socket = connectSender(address, port)
+                    sockets[port] = socket
+                    if (port == CarPlusProtocol.PORT_CMD) {
+                        senderAddr = address
+                        log("[CAR+] CarLife sender reachable at $address:$port")
+                    }
+                    break
+                } catch (error: Exception) {
+                    if (port == CarPlusProtocol.PORT_CMD) {
+                        if (!loopbackMissLogged) {
+                            loopbackMissLogged = true
+                            log(
+                                "[CAR+] CarLife $address:$port not ready " +
+                                    "(${error.javaClass.simpleName})",
+                            )
+                        }
                     }
                 }
             }
@@ -523,7 +537,7 @@ class CarPlusVideoReceiver(
             val old = sockets.remove(CarPlusProtocol.PORT_VIDEO)
             try { old?.close() } catch (_: Exception) {}
             try {
-                val socket = connectLoopback(CarPlusProtocol.PORT_VIDEO)
+                val socket = connectAny(CarPlusProtocol.PORT_VIDEO)
                 sockets[CarPlusProtocol.PORT_VIDEO] = socket
                 thread(name = "carplus-video", isDaemon = true) { readVideo(socket) }
                 log("[CAR+] video channel reconnected")
@@ -548,7 +562,7 @@ class CarPlusVideoReceiver(
         if (current != null && !current.isClosed) return
         runCatching { current?.close() }
         try {
-            val socket = connectLoopback(port)
+            val socket = connectAny(port)
             sockets[port] = socket
             thread(name = "carplus-audio-$label", isDaemon = true) {
                 drainAudio(socket, label)
@@ -568,7 +582,7 @@ class CarPlusVideoReceiver(
                 if (now - lastTouchProbeAt >= 1_000L) {
                     lastTouchProbeAt = now
                     try {
-                        val socket = connectLoopback(CarPlusProtocol.PORT_TOUCH)
+                        val socket = connectAny(CarPlusProtocol.PORT_TOUCH)
                         sockets[CarPlusProtocol.PORT_TOUCH] = socket
                         touchOut = socket.getOutputStream()
                         touchMissLogged = false
@@ -661,21 +675,55 @@ class CarPlusVideoReceiver(
     }
 
     /**
-     * Bike Wi-Fi is bound to the whole process after video starts. Loopback must be
-     * reached without that binding, matching the workaround used by the AA receiver.
+     * CarLife senders are not guaranteed to bind only to 127.0.0.1. Xiaomi CarWith
+     * commonly exposes the protocol ports on the active Wi-Fi/P2P interface, so probe
+     * loopback plus every local IPv4 address. Bike Wi-Fi binds the whole process after
+     * video starts; probing must temporarily drop that binding, like the AA receiver.
      */
-    private fun connectLoopback(port: Int): Socket {
+    private fun senderAddresses(): List<String> {
+        val addresses = linkedSetOf("127.0.0.1")
+        try {
+            val interfaces = NetworkInterface.getNetworkInterfaces() ?: return addresses.toList()
+            for (networkInterface in java.util.Collections.list(interfaces)) {
+                if (!networkInterface.isUp || networkInterface.isLoopback) continue
+                for (address in java.util.Collections.list(networkInterface.inetAddresses)) {
+                    if (address is Inet4Address) addresses.add(address.hostAddress)
+                }
+            }
+        } catch (_: Exception) {
+            // Keep loopback only when interface enumeration is unavailable.
+        }
+        return addresses.toList()
+    }
+
+    private fun connectSender(address: String, port: Int): Socket {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
         val bound = try { cm?.boundNetworkForProcess } catch (_: Exception) { null }
         try {
             if (bound != null) try { cm?.bindProcessToNetwork(null) } catch (_: Exception) {}
             return Socket().apply {
                 tcpNoDelay = true
-                connect(InetSocketAddress("127.0.0.1", port), CONNECT_TIMEOUT_MS)
+                connect(InetSocketAddress(address, port), CONNECT_TIMEOUT_MS)
             }
         } finally {
             if (bound != null) try { cm?.bindProcessToNetwork(bound) } catch (_: Exception) {}
         }
+    }
+
+    /** Reconnect a single channel through the address that completed the last handshake. */
+    private fun connectAny(port: Int): Socket {
+        val addresses = linkedSetOf<String>()
+        senderAddr?.let { addresses.add(it) }
+        addresses.addAll(senderAddresses())
+        var lastError: Exception? = null
+        for (address in addresses) {
+            try {
+                return connectSender(address, port)
+            } catch (error: Exception) {
+                lastError = error
+            }
+        }
+        throw lastError ?: IllegalStateException("no CarLife sender address to probe")
     }
 
     private fun readU32(data: ByteArray, offset: Int): Int =
