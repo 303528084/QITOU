@@ -16,7 +16,7 @@
 在手机内预览、触摸操作，并把适配后的画面发送到兼容的摩托车或电动车仪表。
 无需连接仪表，也可以单独使用模拟输出和本地车联。
 
-当前版本：**`0.18.11 (75)`**，支持 Android 10 及以上。不需要 Root、Shizuku、
+当前版本：**`0.18.12 (76)`**，支持 Android 10 及以上。不需要 Root、Shizuku、
 Android Auto、CarPlay、悬浮窗或无障碍服务。骑投不是手机全屏镜像工具，也不内置地图或
 音乐服务；可用的导航、音乐和车联桌面取决于手机上的车联应用。
 
@@ -75,8 +75,8 @@ Release 同时提供 APK 的 SHA-256 校验文件。
 | --- | --- |
 | OPPO Car+ 车联 | OPPO Find X8 Ultra / ColorOS 17 / Android 17，配合 CFMOTO 450MT 的完整 MotoPlay / PXC 链路已验证 |
 | 荣耀车联 + CarLife+ 增强版 | 荣耀 Magic8 Pro Air / MagicOS 11 已验证车联输入、预览、触控及投送连接；不同仪表仍需分别验证 |
-| vivo / iQOO 智能车载 | 已适配专用 CarLife Wi-Fi Direct 连接页；不代表已解决 iQOO + 九号仪表不出画的问题 |
-| 小米 CarWith 及其他手机 | 有对应应用入口识别或通用 CarLife 接收路径，尚未完成完整实机兼容验证 |
+| vivo / iQOO 智能车载 | 已适配 Jovi InCar 7.0.0.8 + 百度 CarLife+ 组件 8.7.1 的一级设置首页深链，同时保留旧版 `com.vivo.carlauncher` 入口；不代表已解决 iQOO + 九号仪表不出画的问题 |
+| 小米 CarWith + 百度 CarLife 组件 | 小米 14 Ultra / Android 16 / CarWith 4.0.23 + 百度 CarLife 组件 8.8.5 已确认可显示 CarWith 桌面；骑投打开 CarWith 连接页，由 CarWith 创建 CarLife 会话 |
 
 骑投不附带上述厂商车联应用。可用功能取决于手机系统、车联应用版本和仪表固件。
 
@@ -132,8 +132,12 @@ P2P 设备列表不等于系统普通热点扫描列表。P2P 已连接时，系
 - **OPPO Car+**：在车联应用中选择 CarLife 无线连接，完成手机侧连接。
 - **荣耀**：先建立系统蓝牙连接，再进入荣耀车联“无线 WLAN 连接”，点击“开始连接”，
   看到车联桌面后返回骑投。即使骑投音频选择“手机”，建立车联时仍可能需要蓝牙已连接。
-- **vivo / iQOO**：骑投会尝试打开智能车载的“百度 CarLife+ Wi-Fi Direct”页；
-  点击“开始连接”，看到车联桌面后返回骑投。一直等待时，重新打开该连接页检查状态。
+- **vivo / iQOO**：先连接车机蓝牙，再由骑投打开 Jovi InCar 设置首页；
+  选择“百度 CarLife+ Wi-Fi Direct”并点击“开始连接”，看到车联桌面后返回骑投。
+  一直等待时，重新打开该连接页检查状态。
+- **小米 / Redmi / POCO**：先连接车机蓝牙，再由骑投打开 CarWith 的设置首页。点击
+  **CarLife 连接**，让 CarWith 自己创建底层 CarLife 会话；不要先打开百度 CarLife
+  主界面，否则可能停在 CarLife 欢迎页。看到 CarWith 桌面后返回骑投。
 - **其他品牌**：在手机自带车联应用中完成 CarLife 连接；是否能够生成本地车联画面取决于厂商实现。
 
 通用 PXC 投送期间，应保持仪表停留在 MotoPlay / 手机互联页面。

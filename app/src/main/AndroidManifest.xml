@@ -44,8 +44,11 @@
         <package android:name="com.oppo.ocar" />
         <package android:name="com.oplus.car" />
         <package android:name="com.miui.carlink" />
+        <package android:name="com.baidu.carlife.xiaomi" />
+        <package android:name="com.baidu.carlife" />
         <package android:name="com.vivo.car.networking" />
         <package android:name="com.vivo.carlauncher" />
+        <package android:name="com.baidu.carlife.vivo" />
         <package android:name="com.baidu.carlife.honor" />
         <package android:name="com.hihonor.auto" />
     </queries>

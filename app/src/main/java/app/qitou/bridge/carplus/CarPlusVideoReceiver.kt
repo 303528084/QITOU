@@ -140,6 +140,8 @@ class CarPlusVideoReceiver(
                                     "请在荣耀车联中点击“开始连接”"
                                 CarPlusLauncher.canUseVivoLocalPresentation(context) ->
                                     "请在 vivo 车联中点击“开始连接”"
+                                CarPlusLauncher.canUseXiaomiCarWith(context) ->
+                                    "请在小米 CarWith 中点击“CarLife 连接”"
                                 else ->
                                     "未找到手机车联 CarLife 服务，请完成 CarLife 无线连接"
                             },
@@ -164,12 +166,21 @@ class CarPlusVideoReceiver(
                                 "vivo 车联未进入投送状态，请重新打开连接页",
                                 Stage.ERROR,
                             )
+                        startupWarned && CarPlusLauncher.canUseXiaomiCarWith(context) ->
+                            MiniState.setCar(
+                                "请在小米 CarWith 中点击“CarLife 连接”",
+                                Stage.ERROR,
+                            )
                         CarPlusLauncher.canUseHonorLocalPresentation(context) -> MiniState.setCar(
                             "荣耀车联 · 等待点击“开始连接”",
                             Stage.WAIT,
                         )
                         CarPlusLauncher.canUseVivoLocalPresentation(context) -> MiniState.setCar(
                             "vivo 车联 · 等待点击“开始连接”",
+                            Stage.WAIT,
+                        )
+                        CarPlusLauncher.canUseXiaomiCarWith(context) -> MiniState.setCar(
+                            "小米 CarWith · 等待点击“CarLife 连接”",
                             Stage.WAIT,
                         )
                         else -> MiniState.setCar("等待手机车联 CarLife 服务", Stage.WAIT)
@@ -246,6 +257,8 @@ class CarPlusVideoReceiver(
                     "荣耀车联 · 等待点击“开始连接”"
                 CarPlusLauncher.canUseVivoLocalPresentation(context) ->
                     "vivo 车联 · 等待点击“开始连接”"
+                CarPlusLauncher.canUseXiaomiCarWith(context) ->
+                    "小米 CarWith · 等待点击“CarLife 连接”"
                 else -> "正在寻找手机车联 CarLife 服务"
             },
             Stage.WAIT,

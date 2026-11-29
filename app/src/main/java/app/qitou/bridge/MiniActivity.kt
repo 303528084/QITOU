@@ -17,6 +17,7 @@ import android.text.InputType
 import android.text.Layout
 import android.text.TextUtils
 import android.view.Gravity
+import android.view.Menu
 import android.view.MotionEvent
 import android.view.Surface
 import android.view.TextureView
@@ -27,6 +28,7 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.PopupMenu
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.Switch
@@ -60,7 +62,7 @@ class MiniActivity : ComponentActivity() {
     private lateinit var advancedBody: LinearLayout
     private lateinit var advancedToggleButton: Button
     private lateinit var carPlusHint: TextView
-    private val instrumentSelectionButtons = linkedMapOf<InstrumentSelection, Button>()
+    private lateinit var instrumentSelectorButton: Button
     private lateinit var displayProfileSummary: TextView
     private lateinit var carlifeSourceSummary: TextView
     private lateinit var phoneRouteButton: Button
@@ -482,56 +484,17 @@ class MiniActivity : ComponentActivity() {
         hero.addView(sectionLabel("车机型号").apply {
             setPadding(0, dp(1), 0, dp(5))
         })
-        fun addInstrumentSelectionRow(vararg selections: InstrumentSelection) {
-            hero.addView(LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                selections.forEachIndexed { index, selection ->
-                    val buttonLabel = if (selection == InstrumentSelection.GENERIC_PXC) {
-                        selection.label
-                    } else {
-                        "${selection.label}\n（实验性）"
-                    }
-                    val button = routeButton(buttonLabel) {
-                        val previous = InstrumentSelectionStore.load(this@MiniActivity)
-                        InstrumentSelectionStore.save(this@MiniActivity, selection)
-                        InstrumentProjectionProfiles.syncSelectedCarLifeSource(
-                            this@MiniActivity,
-                            force = previous != selection,
-                        )
-                        MiniState.log("[LINK] selected ${selection.storageValue}")
-                        Toast.makeText(
-                            this@MiniActivity,
-                            if (MiniState.serviceActive && previous != selection) {
-                                "已选择 ${selection.label}，重新连接后生效"
-                            } else {
-                                "已选择 ${selection.label}"
-                            },
-                            Toast.LENGTH_SHORT,
-                        ).show()
-                        render()
-                    }.apply {
-                        maxLines = 2
-                        includeFontPadding = false
-                        minHeight = dp(48)
-                        setPadding(dp(8), dp(6), dp(8), dp(6))
-                    }
-                    instrumentSelectionButtons[selection] = button
-                    addView(
-                        button,
-                        LinearLayout.LayoutParams(0, -2, 1f).apply {
-                            if (index > 0) leftMargin = dp(8)
-                        },
-                    )
-                }
-            }, linearParams(bottom = 5))
+        instrumentSelectorButton = secondaryButton(
+            instrumentSelectionLabel(InstrumentSelectionStore.load(this)),
+        ) {
+            showInstrumentSelectionMenu()
+        }.apply {
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            setPadding(dp(16), 0, dp(16), 0)
         }
-        addInstrumentSelectionRow(
-            InstrumentSelection.GENERIC_PXC,
-            InstrumentSelection.NINEBOT_FIVE,
-        )
-        addInstrumentSelectionRow(
-            InstrumentSelection.NINEBOT_SEVEN,
-            InstrumentSelection.NINEBOT_FOUR_THREE,
+        hero.addView(
+            instrumentSelectorButton,
+            linearParams(height = 52, bottom = 5),
         )
         carPlusHint = TextView(this).apply {
             setTextColor(color(R.color.text_body))
@@ -815,9 +778,16 @@ class MiniActivity : ComponentActivity() {
         if (CarPlusLauncher.canUseVivoLocalPresentation(this)) {
             root.addView(infoCard(
                 "vivo 本地车联",
-                "骑投会直接打开 vivo 的“百度 CarLife+ Wi-Fi Direct”连接页。" +
-                    "请点击“开始连接”，看到车联桌面后返回骑投。" +
+                "骑投会打开 Jovi InCar 设置首页。请先连接车机蓝牙，再选择" +
+                    "“百度 CarLife+ Wi-Fi Direct”并点击“开始连接”；看到车联桌面后返回骑投。" +
                     "如果画面一直停在等待状态，请重新打开该连接页。",
+            ), linearParams(top = 12))
+        }
+        if (CarPlusLauncher.canUseXiaomiCarWith(this)) {
+            root.addView(infoCard(
+                "小米 CarWith",
+                "骑投会打开 CarWith 的设置首页。请先连接车机蓝牙，再点击“CarLife 连接”，" +
+                    "看到 CarWith 桌面后返回骑投。不要先打开百度 CarLife 主界面，以免停在欢迎页。",
             ), linearParams(top = 12))
         }
         return scroll
@@ -1456,6 +1426,58 @@ class MiniActivity : ComponentActivity() {
             "正在启动本地 CarLife；声音固定由手机输出",
             Toast.LENGTH_LONG,
         ).show()
+    }
+
+    private fun instrumentSelectionLabel(selection: InstrumentSelection): String =
+        if (selection == InstrumentSelection.GENERIC_PXC) {
+            selection.label
+        } else {
+            "${selection.label}（实验性）"
+        }
+
+    private fun showInstrumentSelectionMenu() {
+        val current = InstrumentSelectionStore.load(this)
+        PopupMenu(this, instrumentSelectorButton).apply {
+            menu.setGroupCheckable(Menu.NONE, true, true)
+            InstrumentSelection.entries.forEach { selection ->
+                menu.add(
+                    Menu.NONE,
+                    selection.ordinal,
+                    selection.ordinal,
+                    instrumentSelectionLabel(selection),
+                ).apply {
+                    isCheckable = true
+                    isChecked = selection == current
+                }
+            }
+            setOnMenuItemClickListener { item ->
+                val selection = InstrumentSelection.entries.getOrNull(item.itemId)
+                    ?: return@setOnMenuItemClickListener false
+                if (selection != current) applyInstrumentSelection(selection)
+                true
+            }
+            show()
+        }
+    }
+
+    private fun applyInstrumentSelection(selection: InstrumentSelection) {
+        val previous = InstrumentSelectionStore.load(this)
+        InstrumentSelectionStore.save(this, selection)
+        InstrumentProjectionProfiles.syncSelectedCarLifeSource(
+            this,
+            force = previous != selection,
+        )
+        MiniState.log("[LINK] selected ${selection.storageValue}")
+        Toast.makeText(
+            this,
+            if (MiniState.serviceActive && previous != selection) {
+                "已选择 ${selection.label}，重新连接后生效"
+            } else {
+                "已选择 ${selection.label}"
+            },
+            Toast.LENGTH_SHORT,
+        ).show()
+        render()
     }
 
     private fun showDisplayProfileDialog() {
@@ -2303,6 +2325,9 @@ class MiniActivity : ComponentActivity() {
         } else if (CarPlusLauncher.canUseVivoLocalPresentation(this)) {
             MiniState.update("请在 vivo 车联页面点击“开始连接”")
             MiniState.setCar("vivo 车联 · 等待点击“开始连接”", Stage.WAIT)
+        } else if (CarPlusLauncher.canUseXiaomiCarWith(this)) {
+            MiniState.update("正在打开小米 CarWith")
+            MiniState.setCar("小米 CarWith · 等待点击“CarLife 连接”", Stage.WAIT)
         }
 
         CarPlusBridgeService.start(
@@ -2310,7 +2335,17 @@ class MiniActivity : ComponentActivity() {
             sourceOnly = sourceOnly,
             localCarLife = localCarLife,
         )
-        CarPlusLauncher.launch(this, MiniState::log)
+        CarPlusLauncher.launch(
+            this,
+            MiniState::log,
+            onXiaomiCarWithOpened = {
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed) {
+                        showXiaomiConnectionGuideToast()
+                    }
+                }
+            },
+        )
         if (CarPlusLauncher.canUseHonorLocalPresentation(this)) {
             showHonorConnectionGuideToast()
         } else if (CarPlusLauncher.canUseVivoLocalPresentation(this)) {
@@ -2330,8 +2365,15 @@ class MiniActivity : ComponentActivity() {
     private fun showVivoConnectionGuideToast() {
         Toast.makeText(
             applicationContext,
-            "请在 vivo 智能车载中选择“百度 CarLife+ Wi-Fi Direct” → " +
-                "点击“开始连接” → 看到车联桌面后返回骑投",
+            "请先连接车机蓝牙，再在 Jovi InCar 中选择“百度 CarLife+ Wi-Fi Direct”",
+            Toast.LENGTH_LONG,
+        ).show()
+    }
+
+    private fun showXiaomiConnectionGuideToast() {
+        Toast.makeText(
+            applicationContext,
+            "请先连接车机蓝牙，再点击 CarWith 中的“CarLife 连接”",
             Toast.LENGTH_LONG,
         ).show()
     }
@@ -2807,8 +2849,11 @@ class MiniActivity : ComponentActivity() {
             else -> "画面中断时可重新连接"
         }
         val selectedInstrument = InstrumentSelectionStore.load(this)
-        instrumentSelectionButtons.forEach { (selection, button) ->
-            styleRouteButton(button, selection == selectedInstrument)
+        if (::instrumentSelectorButton.isInitialized) {
+            val selectionLabel = instrumentSelectionLabel(selectedInstrument)
+            instrumentSelectorButton.text = "$selectionLabel  ▾"
+            instrumentSelectorButton.contentDescription =
+                "车机型号，当前 $selectionLabel，点击选择"
         }
         if (::displayProfileSummary.isInitialized) {
             val profile = VehicleDisplayProfileStore.load(this)

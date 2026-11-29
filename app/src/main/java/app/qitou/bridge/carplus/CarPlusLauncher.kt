@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.ComponentName
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import java.net.InetSocketAddress
 import java.net.Socket
@@ -20,8 +21,19 @@ object CarPlusLauncher {
     private const val CARLIFE_PLUS_ACTIVITY =
         "com.baidu.carlife.CarlifeActivity"
     private const val XIAOMI_CARWITH_PACKAGE = "com.miui.carlink"
+    private const val XIAOMI_CARWITH_HOME_ACTIVITY =
+        "com.carwith.launcher.settings.phone.UCarScreenSettingsActivity"
+    private const val XIAOMI_CARWITH_HOME_ACTION =
+        "miui.intent.action.UCAR_APP_SETTINGS"
+    private const val XIAOMI_CARLIFE_PACKAGE = "com.baidu.carlife.xiaomi"
+    private const val BAIDU_CARLIFE_PACKAGE = "com.baidu.carlife"
+    private const val BAIDU_CARLIFE_ACTIVITY = "com.baidu.carlife.CarlifeActivity"
     private const val VIVO_CAR_PACKAGE = "com.vivo.car.networking"
     private const val VIVO_CAR_LAUNCHER_PACKAGE = "com.vivo.carlauncher"
+    private const val VIVO_CARLIFE_PACKAGE = "com.baidu.carlife.vivo"
+    private const val VIVO_CARLIFE_ACTIVITY = "com.baidu.carlife.CarlifeActivity"
+    private const val VIVO_JOVIINCAR_HOME_DEEP_LINK =
+        "carlauncher://com.vivo.carlauncher.settings/joviincar?from=8&usejoviincar=true"
     private const val VIVO_CARLIFE_WLAN_ACTION =
         "vivo.carlauncher.intent.action.CARLIFE_WLAN"
     private const val VIVO_CARLIFE_WLAN_ACTIVITY =
@@ -45,6 +57,7 @@ object CarPlusLauncher {
         Host(XIAOMI_CARWITH_PACKAGE, "小米 CarWith"),
         Host(VIVO_CAR_PACKAGE, "vivo 智能车载 Jovi InCar"),
         Host(VIVO_CAR_LAUNCHER_PACKAGE, "vivo 车载 launcher"),
+        Host(VIVO_CARLIFE_PACKAGE, "智能车载百度 CarLife+ 组件"),
         Host(CARLIFE_PLUS_PACKAGE, "CarLife+ 增强版"),
     )
 
@@ -64,7 +77,13 @@ object CarPlusLauncher {
 
     fun canUseVivoLocalPresentation(context: Context): Boolean =
         canUseVivoCar(context) &&
-            isInstalled(context, VIVO_CAR_LAUNCHER_PACKAGE)
+            (
+                isInstalled(context, VIVO_CAR_LAUNCHER_PACKAGE) ||
+                    isInstalled(context, VIVO_CARLIFE_PACKAGE)
+                )
+
+    fun canUseXiaomiCarWith(context: Context): Boolean =
+        isXiaomiDevice() && isInstalled(context, XIAOMI_CARWITH_PACKAGE)
 
     fun connectedHostLabel(context: Context): String = when {
         canUseHonorLocalPresentation(context) -> "荣耀车联"
@@ -126,19 +145,46 @@ object CarPlusLauncher {
      * is a different mode that connects the phone to the car's hotspot.
      */
     fun launchVivoLocalPresentation(context: Context, log: (String) -> Unit): Boolean {
-        if (!isInstalled(context, VIVO_CAR_LAUNCHER_PACKAGE)) {
-            log("[CAR+] vivo 车载 launcher 未安装，无法打开 CarLife Wi-Fi Direct 页")
+        val hasNewComponent = isInstalled(context, VIVO_CARLIFE_PACKAGE)
+        val hasOldLauncher = isInstalled(context, VIVO_CAR_LAUNCHER_PACKAGE)
+        val attempts = buildList {
+            if (hasNewComponent) {
+                add(
+                    Intent(Intent.ACTION_VIEW, Uri.parse(VIVO_JOVIINCAR_HOME_DEEP_LINK))
+                        .apply {
+                            addCategory(Intent.CATEGORY_BROWSABLE)
+                            addCategory(Intent.CATEGORY_DEFAULT)
+                        },
+                )
+            }
+            if (hasOldLauncher) {
+                add(
+                    Intent(VIVO_CARLIFE_WLAN_ACTION).apply {
+                        component = ComponentName(
+                            VIVO_CAR_LAUNCHER_PACKAGE,
+                            VIVO_CARLIFE_WLAN_ACTIVITY,
+                        )
+                    },
+                )
+                add(Intent(VIVO_CARLIFE_WLAN_ACTION))
+            }
+            if (hasNewComponent) {
+                context.packageManager.getLaunchIntentForPackage(VIVO_CARLIFE_PACKAGE)
+                    ?.let(::add)
+                add(
+                    Intent().apply {
+                        component = ComponentName(
+                            VIVO_CARLIFE_PACKAGE,
+                            VIVO_CARLIFE_ACTIVITY,
+                        )
+                    },
+                )
+            }
+        }
+        if (attempts.isEmpty()) {
+            log("[CAR+] 未安装兼容的 vivo CarLife 连接入口")
             return false
         }
-        val attempts = listOf(
-            Intent(VIVO_CARLIFE_WLAN_ACTION).apply {
-                component = ComponentName(
-                    VIVO_CAR_LAUNCHER_PACKAGE,
-                    VIVO_CARLIFE_WLAN_ACTIVITY,
-                )
-            },
-            Intent(VIVO_CARLIFE_WLAN_ACTION),
-        )
         for ((index, intent) in attempts.withIndex()) {
             try {
                 intent.addFlags(
@@ -147,19 +193,40 @@ object CarPlusLauncher {
                 )
                 context.startActivity(intent)
                 log(
-                    "[CAR+] opened vivo CarLife Wi-Fi Direct page " +
-                        "(${if (index == 0) "explicit" else "action"})",
+                    "[CAR+] opened vivo Jovi InCar settings home " +
+                        "(attempt=${index + 1}, newComponent=$hasNewComponent, " +
+                        "oldLauncher=$hasOldLauncher)",
                 )
                 return true
             } catch (error: Exception) {
                 log(
-                    "[CAR+] vivo CarLife Wi-Fi Direct page rejected " +
-                        "(${if (index == 0) "explicit" else "action"}): " +
+                    "[CAR+] vivo CarLife connection page rejected " +
+                        "(attempt=${index + 1}): " +
                         error.javaClass.simpleName,
                 )
             }
         }
         return false
+    }
+
+    /**
+     * CarWith has no MAIN/LAUNCHER entry, but exports its first-level settings page as
+     * UCarScreenSettingsActivity. Open that host-owned page first, where the user can choose
+     * "CarLife 连接". Do not fall back to the secondary connection menu.
+     */
+    fun launchXiaomiCarWith(
+        context: Context,
+        log: (String) -> Unit,
+        onConnectPageOpened: (() -> Unit)? = null,
+    ): Boolean {
+        if (!canUseXiaomiCarWith(context)) return false
+        val appContext = context.applicationContext
+        if (openXiaomiCarWithHomePage(appContext, log)) {
+            onConnectPageOpened?.invoke()
+            return true
+        }
+        log("[CAR+] Xiaomi CarWith settings pages unavailable; falling back to Baidu CarLife component")
+        return launchXiaomiCarLife(appContext, log)
     }
 
     fun restartInstalledHosts(context: Context, log: (String) -> Unit) {
@@ -184,12 +251,21 @@ object CarPlusLauncher {
         }
     }
 
-    fun launch(context: Context, log: (String) -> Unit): Boolean {
+    fun launch(
+        context: Context,
+        log: (String) -> Unit,
+        onXiaomiCarWithOpened: (() -> Unit)? = null,
+    ): Boolean {
         if (canUseHonorLocalPresentation(context)) {
             return launchHonorLocalPresentation(context, log)
         }
         if (canUseVivoLocalPresentation(context) &&
             launchVivoLocalPresentation(context, log)
+        ) {
+            return true
+        }
+        if (canUseXiaomiCarWith(context) &&
+            launchXiaomiCarWith(context, log, onXiaomiCarWithOpened)
         ) {
             return true
         }
@@ -307,15 +383,26 @@ object CarPlusLauncher {
                     },
             )
 
-            try {
-                val intent = context.packageManager.getLaunchIntentForPackage(pkg) ?: continue
-                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
-                context.startActivity(intent)
-                    log("[CAR+] launched phone-side CarLife host ($pkg)")
-                return true
+            val launchIntent = try {
+                context.packageManager.getLaunchIntentForPackage(pkg)
             } catch (_: Exception) {
+                null
+            }
+            if (launchIntent != null) {
+                try {
+                    launchIntent.addFlags(
+                        Intent.FLAG_ACTIVITY_NEW_TASK or
+                            Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED,
+                    )
+                    context.startActivity(launchIntent)
+                    log("[CAR+] launched phone-side CarLife host ($pkg)")
+                    return true
+                } catch (_: Exception) {
+                }
             }
 
+            // Some system hosts expose only exported settings pages and no launcher entry.
+            // Continue to those candidates instead of skipping the whole package.
             for ((activity, score) in candidates) {
                 if (score <= 0) continue
                 try {
@@ -357,6 +444,77 @@ object CarPlusLauncher {
             }
             true
         }.getOrDefault(false)
+
+    private fun launchXiaomiCarLife(context: Context, log: (String) -> Unit): Boolean {
+        for (pkg in listOf(XIAOMI_CARLIFE_PACKAGE, BAIDU_CARLIFE_PACKAGE)) {
+            if (!isInstalled(context, pkg)) continue
+            val attempts = listOfNotNull(
+                context.packageManager.getLaunchIntentForPackage(pkg),
+                Intent().apply {
+                    component = ComponentName(pkg, BAIDU_CARLIFE_ACTIVITY)
+                },
+            )
+            for (intent in attempts) {
+                try {
+                    intent.addFlags(
+                        Intent.FLAG_ACTIVITY_NEW_TASK or
+                            Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED,
+                    )
+                    context.startActivity(intent)
+                    log("[CAR+] preparing Xiaomi CarWith: launched Baidu CarLife ($pkg)")
+                    return true
+                } catch (error: Exception) {
+                    log(
+                        "[CAR+] Baidu CarLife launch rejected ($pkg): " +
+                            error.javaClass.simpleName,
+                    )
+                }
+            }
+        }
+        return false
+    }
+
+    private fun openXiaomiCarWithHomePage(context: Context, log: (String) -> Unit): Boolean {
+        val attempts = listOf(
+            Intent(XIAOMI_CARWITH_HOME_ACTION).apply {
+                component = ComponentName(
+                    XIAOMI_CARWITH_PACKAGE,
+                    XIAOMI_CARWITH_HOME_ACTIVITY,
+                )
+            },
+            Intent(XIAOMI_CARWITH_HOME_ACTION),
+            Intent().apply {
+                component = ComponentName(
+                    XIAOMI_CARWITH_PACKAGE,
+                    XIAOMI_CARWITH_HOME_ACTIVITY,
+                )
+            },
+        )
+        for ((index, intent) in attempts.withIndex()) {
+            try {
+                intent.addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED,
+                )
+                context.startActivity(intent)
+                log(
+                    "[CAR+] opened Xiaomi CarWith settings page " +
+                        "(${when (index) {
+                            0 -> "home explicit action"
+                            1 -> "home action"
+                            else -> "home activity"
+                        }})",
+                )
+                return true
+            } catch (error: Exception) {
+                log(
+                    "[CAR+] Xiaomi CarWith settings page rejected ($index): " +
+                        error.javaClass.simpleName,
+                )
+            }
+        }
+        return false
+    }
 
     private fun orderedHosts(): List<Host> {
         val preferredPackages = when {
