@@ -77,8 +77,15 @@ Release 同时提供 APK 的 SHA-256 校验文件。
 | 荣耀车联 + CarLife+ 增强版 | 荣耀 Magic8 Pro Air / MagicOS 11 已验证车联输入、预览、触控及投送连接；不同仪表仍需分别验证 |
 | vivo / iQOO 智能车载 | 已适配 Jovi InCar 7.0.0.8 + 百度 CarLife+ 组件 8.7.1 的一级设置首页深链，同时保留旧版 `com.vivo.carlauncher` 入口；不代表已解决 iQOO + 九号仪表不出画的问题 |
 | 小米 CarWith + 百度 CarLife 组件 | 小米 14 Ultra / Android 16 / CarWith 4.0.23 + 百度 CarLife 组件 8.8.5 已确认可显示 CarWith 桌面；骑投打开 CarWith 连接页，由 CarWith 创建 CarLife 会话 |
+| 小米 CarWith 多地址接收 | PR #6 贡献者反馈：Xiaomi 2405CPX3DC / Android 16 + CFMOTO 450SR 5 寸 MotoPlay / PXC 实车可用；本次整合后的版本仍需实车回归 |
+| 其他手机 | 有通用 CarLife 接收路径，尚未完成完整实机兼容验证 |
 
 骑投不附带上述厂商车联应用。可用功能取决于手机系统、车联应用版本和仪表固件。
+
+贡献者建议小米 CarWith 关闭「竖屏显示」，在 CarWith 内进入 **CarLife → 无线连接**。
+其测试中竖屏模式输出 `432×768`，会影响横向仪表的显示比例；其他机型实际尺寸可能不同。
+CarWith 可能把 CarLife 协议端口绑定在手机 Wi-Fi / P2P 地址上。接收器优先探测回环，
+再尝试本机 Wi-Fi / P2P IPv4 地址；同一会话的各通道使用同一地址。
 
 ## 连接仪表
 
