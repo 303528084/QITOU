@@ -44,6 +44,35 @@ class NetworkBindingScopeTest {
     }
 
     @Test
+    fun restoreFailureDoesNotHideTheOriginalProbeFailure() {
+        var bound: String? = "vehicle-p2p"
+        val scope = NetworkBindingScope(
+            read = { bound },
+            write = {
+                when (it) {
+                    null -> {
+                        bound = null
+                        true
+                    }
+                    "vehicle-p2p" -> false
+                    else -> {
+                        bound = it
+                        true
+                    }
+                }
+            },
+        )
+
+        val error = assertThrows(IOException::class.java) {
+            scope.withoutBinding { throw IOException("probe failed") }
+        }
+
+        assertEquals("probe failed", error.message)
+        assertEquals(1, error.suppressed.size)
+        assertNull(bound)
+    }
+
+    @Test
     fun nullBindingNeedsNoRestore() {
         var writes = 0
         val scope = NetworkBindingScope(

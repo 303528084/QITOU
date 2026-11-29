@@ -82,7 +82,7 @@ class CarPlusVideoReceiver(
     @Volatile private var lastTouchProbeAt = 0L
     @Volatile private var touchMissLogged = false
     @Volatile private var startupWarned = false
-    @Volatile private var loopbackMissLogged = false
+    @Volatile private var probeMissLogged = false
     @Volatile private var lastFpsLogAt = 0L
 
     private val decoder = VideoDecoder().apply {
@@ -253,7 +253,7 @@ class CarPlusVideoReceiver(
     private fun connectSession(): Boolean {
         closeSession()
         val addresses = senderAddresses()
-        if (!loopbackMissLogged) {
+        if (!probeMissLogged) {
             log("[CAR+] probing phone-side CarLife ports on ${addresses.joinToString("/")}…")
         }
         MiniState.setCar(
@@ -287,11 +287,13 @@ class CarPlusVideoReceiver(
             try {
                 if (connectSessionAt(address, budget)) return true
             } catch (error: Exception) {
-                if (running.get()) log("[CAR+] sender $address unavailable: ${error.javaClass.simpleName}")
+                if (running.get() && !probeMissLogged) {
+                    log("[CAR+] sender $address unavailable: ${error.javaClass.simpleName}")
+                }
             }
             closeSession()
         }
-        loopbackMissLogged = true
+        probeMissLogged = true
         return false
     }
 
@@ -312,7 +314,7 @@ class CarPlusVideoReceiver(
         val cmd = sockets[CarPlusProtocol.PORT_CMD] ?: return false
         cmdOut = cmd.getOutputStream()
         touchOut = sockets[CarPlusProtocol.PORT_TOUCH]?.getOutputStream()
-        loopbackMissLogged = false
+        probeMissLogged = false
         log("[CAR+] connected to phone-side CarLife engine")
         MiniState.setCar(
             "${CarPlusLauncher.connectedHostLabel(context)}已连接，正在等待桌面",
@@ -347,7 +349,9 @@ class CarPlusVideoReceiver(
             Thread.sleep(minOf(1_200L, (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(1)))
         }
         if (!versionMatched) {
-            log("[CAR+] version negotiation failed at $address; trying next local address")
+            if (!probeMissLogged) {
+                log("[CAR+] version negotiation failed at $address; trying next local address")
+            }
             return false
         }
         synchronized(sessionLock) {
@@ -667,8 +671,12 @@ class CarPlusVideoReceiver(
     }
 
     private fun sendTouchNow(event: TouchEvent) {
-        val out = touchOut
-        if (out == null) {
+        val target = synchronized(sessionLock) {
+            val socket = sockets[CarPlusProtocol.PORT_TOUCH]
+            val output = touchOut
+            if (socket == null || output == null) null else socket to output
+        }
+        if (target == null) {
             if (!touchMissLogged) {
                 touchMissLogged = true
                 log("[CAR+] touch channel not open yet — waiting for CarLife :9340")
@@ -680,6 +688,7 @@ class CarPlusVideoReceiver(
         } else {
             CarPlusProtocol.touchPoint(event.x, event.y)
         }
+        val (socket, out) = target
         try {
             synchronized(writeLock) {
                 out.write(CarPlusProtocol.command(event.serviceType, payload))
@@ -687,8 +696,13 @@ class CarPlusVideoReceiver(
             }
         } catch (error: Exception) {
             log("[CAR+] touch write failed: ${error.message}")
-            touchOut = null
-            sockets.remove(CarPlusProtocol.PORT_TOUCH)?.let { runCatching { it.close() } }
+            synchronized(sessionLock) {
+                if (touchOut === out) touchOut = null
+                if (sockets[CarPlusProtocol.PORT_TOUCH] === socket) {
+                    sockets.remove(CarPlusProtocol.PORT_TOUCH)
+                }
+            }
+            runCatching { socket.close() }
         }
     }
 
@@ -787,10 +801,16 @@ class CarPlusVideoReceiver(
         // Android applies the process network policy to connect(), not only to socket creation.
         // Keep the temporary unbind across both local bind() and connect(), then restore the
         // vehicle network before another part of the app starts opening sockets.
-        return ProcessNetworkBinding.withoutBinding(cm) {
-            connectLocalCarLifeSocket(address, port, timeoutMs, prepare = { socket ->
-                socket.bind(InetSocketAddress(address, 0))
-            })
+        var connected: Socket? = null
+        try {
+            return ProcessNetworkBinding.withoutBinding(cm) {
+                connectLocalCarLifeSocket(address, port, timeoutMs, prepare = { socket ->
+                    socket.bind(InetSocketAddress(address, 0))
+                }).also { connected = it }
+            }
+        } catch (error: Exception) {
+            runCatching { connected?.close() }
+            throw error
         }
     }
 

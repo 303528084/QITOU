@@ -138,11 +138,8 @@ object CarPlusLauncher {
     }
 
     /**
-     * Opens vivo's dedicated Baidu CarLife+ Wi-Fi Direct page.
-     *
-     * This is the closest vivo equivalent of Honor's CarLife manager page. The launcher
-     * creates the phone-side CarLife session and virtual display; "CarLifeCarWifiConnectActivity"
-     * is a different mode that connects the phone to the car's hotspot.
+     * Opens vivo's Jovi InCar settings home when the split CarLife component is present.
+     * Older launchers keep their dedicated CarLife WLAN page as a compatibility fallback.
      */
     fun launchVivoLocalPresentation(context: Context, log: (String) -> Unit): Boolean {
         val hasNewComponent = isInstalled(context, VIVO_CARLIFE_PACKAGE)
@@ -150,34 +147,37 @@ object CarPlusLauncher {
         val attempts = buildList {
             if (hasNewComponent) {
                 add(
-                    Intent(Intent.ACTION_VIEW, Uri.parse(VIVO_JOVIINCAR_HOME_DEEP_LINK))
-                        .apply {
-                            addCategory(Intent.CATEGORY_BROWSABLE)
-                            addCategory(Intent.CATEGORY_DEFAULT)
-                        },
+                    "Jovi InCar settings home" to
+                        Intent(Intent.ACTION_VIEW, Uri.parse(VIVO_JOVIINCAR_HOME_DEEP_LINK))
+                            .apply {
+                                addCategory(Intent.CATEGORY_BROWSABLE)
+                                addCategory(Intent.CATEGORY_DEFAULT)
+                            },
                 )
             }
             if (hasOldLauncher) {
                 add(
-                    Intent(VIVO_CARLIFE_WLAN_ACTION).apply {
-                        component = ComponentName(
-                            VIVO_CAR_LAUNCHER_PACKAGE,
-                            VIVO_CARLIFE_WLAN_ACTIVITY,
-                        )
-                    },
+                    "legacy CarLife WLAN page" to
+                        Intent(VIVO_CARLIFE_WLAN_ACTION).apply {
+                            component = ComponentName(
+                                VIVO_CAR_LAUNCHER_PACKAGE,
+                                VIVO_CARLIFE_WLAN_ACTIVITY,
+                            )
+                        },
                 )
-                add(Intent(VIVO_CARLIFE_WLAN_ACTION))
+                add("legacy CarLife WLAN action" to Intent(VIVO_CARLIFE_WLAN_ACTION))
             }
             if (hasNewComponent) {
                 context.packageManager.getLaunchIntentForPackage(VIVO_CARLIFE_PACKAGE)
-                    ?.let(::add)
+                    ?.let { add("CarLife component launcher" to it) }
                 add(
-                    Intent().apply {
-                        component = ComponentName(
-                            VIVO_CARLIFE_PACKAGE,
-                            VIVO_CARLIFE_ACTIVITY,
-                        )
-                    },
+                    "CarLife component activity" to
+                        Intent().apply {
+                            component = ComponentName(
+                                VIVO_CARLIFE_PACKAGE,
+                                VIVO_CARLIFE_ACTIVITY,
+                            )
+                        },
                 )
             }
         }
@@ -185,7 +185,8 @@ object CarPlusLauncher {
             log("[CAR+] 未安装兼容的 vivo CarLife 连接入口")
             return false
         }
-        for ((index, intent) in attempts.withIndex()) {
+        for ((index, attempt) in attempts.withIndex()) {
+            val (label, intent) = attempt
             try {
                 intent.addFlags(
                     Intent.FLAG_ACTIVITY_NEW_TASK or
@@ -193,7 +194,7 @@ object CarPlusLauncher {
                 )
                 context.startActivity(intent)
                 log(
-                    "[CAR+] opened vivo Jovi InCar settings home " +
+                    "[CAR+] opened vivo $label " +
                         "(attempt=${index + 1}, newComponent=$hasNewComponent, " +
                         "oldLauncher=$hasOldLauncher)",
                 )
