@@ -9,22 +9,32 @@ import android.bluetooth.BluetoothProfile
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.SystemClock
 import kotlin.concurrent.thread
 
-/** Keeps the paired CFMOTO device selected as the A2DP media output. */
+/**
+ * Reuses an existing A2DP link whenever possible and only makes a small,
+ * backed-off number of connection requests while the bike is clearly disconnected.
+ */
 class BluetoothA2dpKeeper(
     private val context: Context,
     private val log: (String) -> Unit,
 ) {
     @Volatile private var running = false
     private var worker: Thread? = null
-    private var proxy: BluetoothProfile? = null
-    private var profileRequested = false
+    @Volatile private var proxy: BluetoothProfile? = null
+    @Volatile private var profileRequested = false
+    private var connectionAttempts = 0
+    private var nextAttemptAt = 0L
+    private var lastReportedState: A2dpLinkState? = null
     private val adapter: BluetoothAdapter? =
         context.getSystemService(BluetoothManager::class.java)?.adapter
     private val listener = object : BluetoothProfile.ServiceListener {
         override fun onServiceConnected(profile: Int, service: BluetoothProfile) {
             proxy = service
+            connectionAttempts = 0
+            nextAttemptAt = 0L
+            lastReportedState = null
             if (AudioVolumeStore.current.outputRoute == AudioOutputRoute.BIKE_BLUETOOTH) {
                 MiniState.setBluetooth("正在检查车机蓝牙", Stage.WAIT)
             }
@@ -33,6 +43,9 @@ class BluetoothA2dpKeeper(
         override fun onServiceDisconnected(profile: Int) {
             proxy = null
             profileRequested = false
+            connectionAttempts = 0
+            nextAttemptAt = 0L
+            lastReportedState = null
             if (AudioVolumeStore.current.outputRoute == AudioOutputRoute.BIKE_BLUETOOTH) {
                 MiniState.setBluetooth("蓝牙服务已断开", Stage.ERROR)
             }
@@ -53,6 +66,9 @@ class BluetoothA2dpKeeper(
             while (running) {
                 try {
                     if (AudioVolumeStore.current.outputRoute != AudioOutputRoute.BIKE_BLUETOOTH) {
+                        connectionAttempts = 0
+                        nextAttemptAt = 0L
+                        lastReportedState = null
                         MiniState.setBluetooth("手机音频模式，不主动连接车机蓝牙", Stage.OFF)
                         Thread.sleep(5_000)
                         continue
@@ -91,20 +107,7 @@ class BluetoothA2dpKeeper(
                     if (bike == null) {
                         MiniState.setBluetooth("未找到已配对的 CFMOTO", Stage.ERROR)
                     } else {
-                        val state = proxy?.getConnectionState(bike)
-                        when (state) {
-                            BluetoothProfile.STATE_CONNECTED ->
-                                MiniState.setBluetooth(
-                                    "A2DP 已连接 · ${safeDeviceName(bike) ?: "CFMOTO"}",
-                                    Stage.OK,
-                                )
-                            BluetoothProfile.STATE_CONNECTING ->
-                                MiniState.setBluetooth("A2DP 连接中", Stage.WAIT)
-                            else -> {
-                                MiniState.setBluetooth("A2DP 未连接，正在重连", Stage.WAIT)
-                                connect(bike)
-                            }
-                        }
+                        reconcileConnection(bike)
                     }
                 } catch (_: InterruptedException) {
                     Thread.currentThread().interrupt()
@@ -123,19 +126,98 @@ class BluetoothA2dpKeeper(
         }
     }
 
-    private fun connect(device: BluetoothDevice) {
-        if (!hasBluetoothPermission()) {
-            MiniState.setBluetooth("蓝牙权限已撤销", Stage.ERROR)
+    @SuppressLint("MissingPermission")
+    private fun reconcileConnection(device: BluetoothDevice) {
+        val service = proxy
+        if (service == null) {
+            MiniState.setBluetooth("A2DP 服务未就绪", Stage.WAIT)
             return
         }
-        val service = proxy ?: return
+        val connected = runCatching {
+            service.connectedDevices.orEmpty().any { it.address == device.address }
+        }.getOrDefault(false)
+        val rawState = if (connected) {
+            BluetoothProfile.STATE_CONNECTED
+        } else {
+            runCatching { service.getConnectionState(device) }.getOrNull()
+        }
+        val state = A2dpReconnectPolicy.mapState(rawState)
+        val name = safeDeviceName(device) ?: "CFMOTO"
+        if (state != lastReportedState) {
+            lastReportedState = state
+            log("[BT] A2DP $name state=${state.name.lowercase()} raw=${rawState ?: "unknown"}")
+        }
+        val now = SystemClock.elapsedRealtime()
+        when (state) {
+            A2dpLinkState.CONNECTED -> {
+                connectionAttempts = 0
+                nextAttemptAt = 0L
+                MiniState.setBluetooth("A2DP 已连接 · $name", Stage.OK)
+            }
+            A2dpLinkState.CONNECTING -> {
+                MiniState.setBluetooth("A2DP 连接中 · 等待系统完成", Stage.WAIT)
+            }
+            A2dpLinkState.DISCONNECTING -> {
+                MiniState.setBluetooth("A2DP 正在断开，等待系统状态稳定", Stage.WAIT)
+            }
+            A2dpLinkState.UNKNOWN -> {
+                MiniState.setBluetooth("正在读取 A2DP 状态", Stage.WAIT)
+            }
+            A2dpLinkState.DISCONNECTED -> {
+                if (A2dpReconnectPolicy.shouldRequest(
+                        state = state,
+                        attempts = connectionAttempts,
+                        now = now,
+                        nextAttemptAt = nextAttemptAt,
+                    )
+                ) {
+                    connectionAttempts++
+                    val accepted = connect(device, state)
+                    nextAttemptAt = if (connectionAttempts >= A2dpReconnectPolicy.MAX_ATTEMPTS) {
+                        Long.MAX_VALUE
+                    } else {
+                        now + A2dpReconnectPolicy.delayAfterAttempt(connectionAttempts)
+                    }
+                    MiniState.setBluetooth(
+                        if (accepted) {
+                            "A2DP 未连接，已请求系统连接"
+                        } else {
+                            "A2DP 请求未被系统接受"
+                        },
+                        Stage.WAIT,
+                    )
+                } else if (connectionAttempts >= A2dpReconnectPolicy.MAX_ATTEMPTS) {
+                    MiniState.setBluetooth(
+                        "A2DP 未连接，请在系统蓝牙中手动连接",
+                        Stage.ERROR,
+                    )
+                } else {
+                    MiniState.setBluetooth("A2DP 未连接，等待系统状态", Stage.WAIT)
+                }
+            }
+        }
+    }
+
+    private fun connect(device: BluetoothDevice, state: A2dpLinkState): Boolean {
+        if (!hasBluetoothPermission()) {
+            MiniState.setBluetooth("蓝牙权限已撤销", Stage.ERROR)
+            return false
+        }
+        val service = proxy ?: return false
         try {
-            service.javaClass.getMethod("connect", BluetoothDevice::class.java)
+            val result = service.javaClass.getMethod("connect", BluetoothDevice::class.java)
                 .invoke(service, device)
-            log("[BT] requested A2DP connection to ${safeDeviceName(device) ?: "CFMOTO"}")
+            val accepted = result !is Boolean || result as Boolean
+            log(
+                "[BT] A2DP request attempt=$connectionAttempts " +
+                    "state=${state.name.lowercase()} accepted=$accepted " +
+                    "device=${safeDeviceName(device) ?: "CFMOTO"}",
+            )
+            return accepted
         } catch (error: Exception) {
             log("[BT] A2DP connect unavailable: ${error.javaClass.simpleName}")
             MiniState.setBluetooth("A2DP 无法自动连接，请在系统蓝牙中连接", Stage.ERROR)
+            return false
         }
     }
 

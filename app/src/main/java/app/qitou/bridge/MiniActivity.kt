@@ -5,8 +5,10 @@ import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.graphics.SurfaceTexture
 import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.text.LineBreaker
 import android.os.Build
@@ -17,7 +19,6 @@ import android.text.InputType
 import android.text.Layout
 import android.text.TextUtils
 import android.view.Gravity
-import android.view.Menu
 import android.view.MotionEvent
 import android.view.Surface
 import android.view.TextureView
@@ -28,7 +29,7 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.PopupMenu
+import android.widget.PopupWindow
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.Switch
@@ -38,6 +39,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.ColorRes
 import androidx.core.content.FileProvider
+import androidx.core.graphics.ColorUtils
 import androidx.core.widget.doAfterTextChanged
 import app.qitou.bridge.carplus.CarPlusLauncher
 
@@ -63,6 +65,7 @@ class MiniActivity : ComponentActivity() {
     private lateinit var advancedToggleButton: Button
     private lateinit var carPlusHint: TextView
     private lateinit var instrumentSelectorButton: Button
+    private var instrumentMenu: PopupWindow? = null
     private lateinit var displayProfileSummary: TextView
     private lateinit var carlifeSourceSummary: TextView
     private lateinit var phoneRouteButton: Button
@@ -193,6 +196,8 @@ class MiniActivity : ComponentActivity() {
     }
 
     override fun onPause() {
+        instrumentMenu?.dismiss()
+        instrumentMenu = null
         MiniState.listener = null
         detachPreview()
         detachBikePreview()
@@ -200,6 +205,8 @@ class MiniActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        instrumentMenu?.dismiss()
+        instrumentMenu = null
         MiniState.listener = null
         detachBikePreview()
         p2pConnector?.close()
@@ -1437,27 +1444,108 @@ class MiniActivity : ComponentActivity() {
 
     private fun showInstrumentSelectionMenu() {
         val current = InstrumentSelectionStore.load(this)
-        PopupMenu(this, instrumentSelectorButton).apply {
-            menu.setGroupCheckable(Menu.NONE, true, true)
-            InstrumentSelection.entries.forEach { selection ->
-                menu.add(
-                    Menu.NONE,
-                    selection.ordinal,
-                    selection.ordinal,
-                    instrumentSelectionLabel(selection),
-                ).apply {
-                    isCheckable = true
-                    isChecked = selection == current
-                }
-            }
-            setOnMenuItemClickListener { item ->
-                val selection = InstrumentSelection.entries.getOrNull(item.itemId)
-                    ?: return@setOnMenuItemClickListener false
-                if (selection != current) applyInstrumentSelection(selection)
-                true
-            }
-            show()
+        instrumentMenu?.dismiss()
+        val selectedTintAlpha = if (CarAppTheme.isNight(this)) 58 else 26
+        val selectedBackground = ColorUtils.setAlphaComponent(
+            color(R.color.accent_primary),
+            selectedTintAlpha,
+        )
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(5), dp(5), dp(5), dp(5))
+            setBackground(
+                rounded(
+                    color(R.color.surface_card),
+                    18,
+                    color(R.color.stroke_card),
+                ),
+            )
+            elevation = 0f
         }
+        InstrumentSelection.entries.forEach { selection ->
+            val selected = selection == current
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                isClickable = true
+                isFocusable = true
+                contentDescription = instrumentSelectionLabel(selection) +
+                    if (selection == current) "，已选择" else ""
+                setPadding(dp(13), 0, dp(11), 0)
+                setBackground(
+                    rounded(
+                        if (selected) selectedBackground else Color.TRANSPARENT,
+                        13,
+                    ),
+                )
+            }
+            row.addView(
+                TextView(this).apply {
+                    text = instrumentSelectionLabel(selection)
+                    setTextColor(
+                        color(
+                            if (selected) R.color.accent_primary else R.color.button_secondary_text,
+                        ),
+                    )
+                    textSize = 14f
+                    typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                    isSingleLine = true
+                    ellipsize = TextUtils.TruncateAt.END
+                },
+                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f),
+            )
+            if (selected) {
+                row.addView(
+                    TextView(this).apply {
+                        text = "✓"
+                        gravity = Gravity.CENTER
+                        textSize = 12f
+                        typeface = Typeface.DEFAULT_BOLD
+                        setTextColor(color(R.color.accent_on_primary))
+                        setBackground(rounded(color(R.color.accent_primary), 11))
+                    },
+                    LinearLayout.LayoutParams(dp(22), dp(22)).apply {
+                        leftMargin = dp(10)
+                    },
+                )
+            }
+            panel.addView(
+                row,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    dp(50),
+                ).apply {
+                    topMargin = dp(1)
+                    bottomMargin = dp(1)
+                },
+            )
+            row.setOnClickListener {
+                instrumentMenu?.dismiss()
+                if (selection != current) applyInstrumentSelection(selection)
+            }
+        }
+        val availableWidth = resources.displayMetrics.widthPixels - dp(32)
+        val menuWidth = when {
+            instrumentSelectorButton.width > 0 ->
+                minOf(instrumentSelectorButton.width, availableWidth)
+            else -> minOf(dp(320), availableWidth)
+        }
+        val menu = PopupWindow(
+            panel,
+            menuWidth,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            true,
+        ).apply {
+            isOutsideTouchable = true
+            isFocusable = true
+            elevation = dp(14).toFloat()
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            setOnDismissListener {
+                if (instrumentMenu === this) instrumentMenu = null
+            }
+        }
+        instrumentMenu = menu
+        menu.showAsDropDown(instrumentSelectorButton, 0, dp(6), Gravity.START)
     }
 
     private fun applyInstrumentSelection(selection: InstrumentSelection) {
