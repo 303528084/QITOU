@@ -7,7 +7,7 @@ OPPO Car+ / 荣耀车联 / vivo 智能车载等 CarLife 发送端
   -> 本机 CarLife 车机端口 7240/8240/9240/9241/9340
   -> H.264 解码与应用内控制画面
   -> 根据所选车机协议输出
-     - 通用 PXC：上报尺寸 H.264 -> EasyConn / PXC -> 兼容 MotoPlay 仪表
+     - 通用 PXC：上报尺寸 H.264 -> EasyConn / PXC -> 兼容车机互联仪表
      - 九号 5 寸：848×480@20 H.264 -> 私有 RTP / UDP
      - 九号 7 寸：1024×600@25 H.264 -> 私有 KCP / UDP
      - 九号 4.3 寸：480×272@10 JPEG -> 私有 JPEG RTP / UDP
@@ -38,7 +38,7 @@ vivo / iQOO 优先打开智能车载的“百度 CarLife+ Wi-Fi Direct”连接�
 - `InstrumentProjectionProfiles` / `InstrumentSelectionStore`：型号、协议和默认源尺寸配置。
 - `NinebotOutput` / `Kcp` / `NinebotUdpSocket`：九号实验性分包、可靠传输、非阻塞 UDP、心跳与路由重绑定。
 - `NinebotHeartbeatSession`：匹配当前会话已发送心跳计数，区分兼容回应与仅通用回应。
-- `BluetoothA2dpKeeper`：检查已配对的 CFMOTO A2DP，并尝试恢复连接。
+- `BluetoothA2dpKeeper`：检查已配对的车机 A2DP，并尝试恢复连接。
 - `CarPlusBridgeService`：承载前台服务、连接协调和息屏保活。
 
 ## 显示与音频

@@ -20,6 +20,7 @@ class MotoAudioPlayer(
     context: Context,
     private val log: (String) -> Unit,
 ) {
+    private val appContext = context.applicationContext
     private val audioManager = context.getSystemService(AudioManager::class.java)
     private val main = Handler(Looper.getMainLooper())
     private val audioLock = Any()
@@ -213,10 +214,11 @@ class MotoAudioPlayer(
 
     private fun resolveExplicitDevice(): AudioDeviceInfo? {
         if (effectiveRoute() != AudioOutputRoute.BIKE_BLUETOOTH) return null
+        val savedName = MotoVehiclePrefs.load(appContext)?.displayName
         return audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
             .filter { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP }
             .sortedByDescending {
-                it.productName?.toString()?.contains("CFMOTO", ignoreCase = true) == true
+                DashboardBluetoothMatcher.score(it.productName?.toString(), savedName)
             }
             .firstOrNull()
     }

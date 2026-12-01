@@ -5,6 +5,16 @@ import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 import org.json.JSONObject
 
+enum class VehicleConnectionMode(val storageValue: String) {
+    WIFI_AP("wifi_ap"),
+    BLE_PROVISIONED("ble_provisioned");
+
+    companion object {
+        fun fromStorage(value: String?): VehicleConnectionMode =
+            entries.firstOrNull { it.storageValue == value } ?: WIFI_AP
+    }
+}
+
 data class MotoVehicle(
     val ssid: String,
     val password: String,
@@ -13,6 +23,7 @@ data class MotoVehicle(
     val name: String? = null,
     val action: Int = 1,
     val sn: String? = null,
+    val connectionMode: VehicleConnectionMode = VehicleConnectionMode.WIFI_AP,
 ) {
     val displayName: String get() = name?.takeIf { it.isNotBlank() } ?: ssid
     val isOpenNetwork: Boolean get() = password.isBlank()
@@ -30,6 +41,8 @@ data class MotoVehicle(
                     .ifEmpty { query["password"].orEmpty() }
                     .ifEmpty { query["passphrase"].orEmpty() }
                 val auth = query["auth"].orEmpty()
+                val action = query["action"]?.toIntOrNull() ?: 1
+                val mac = formatMac(query["mac"] ?: query["bm"])
                 val explicitlyPasswordless = query.containsKey("pwd") ||
                     query.containsKey("password") ||
                     auth.contains("open", true) ||
@@ -38,11 +51,28 @@ data class MotoVehicle(
                     return MotoVehicle(
                         ssid = ssid,
                         password = password,
-                        mac = formatMac(query["mac"] ?: query["bm"]),
+                        mac = mac,
                         modelId = query["modelid"] ?: query["productid"],
                         name = query["name"],
-                        action = query["action"]?.toIntOrNull() ?: 1,
+                        action = action,
                         sn = query["sn"],
+                    )
+                }
+                if (ssid.isEmpty() && action and CARBIT_PHONE_HOSTED_BIT != 0 && mac != null) {
+                    val tail = mac.filter { it != ':' }.takeLast(8).uppercase()
+                    return MotoVehicle(
+                        ssid = "EC$tail",
+                        password = "",
+                        mac = mac,
+                        modelId = query["modelid"] ?: query["productid"],
+                        name = if ((query["modelid"] ?: query["productid"]) == "21318") {
+                            "凯越 450RR（亿联仪表）"
+                        } else {
+                            "CarBit 手机热点 · $tail"
+                        },
+                        action = action,
+                        sn = query["sn"],
+                        connectionMode = VehicleConnectionMode.BLE_PROVISIONED,
                     )
                 }
             }
@@ -114,6 +144,8 @@ data class MotoVehicle(
             if (hex.length != 12) return raw.takeIf { it.contains(':') }
             return hex.chunked(2).joinToString(":") { it.lowercase() }
         }
+
+        private const val CARBIT_PHONE_HOSTED_BIT = 1 shl 7
     }
 }
 
@@ -134,6 +166,7 @@ object MotoVehiclePrefs {
                 .putString("name", vehicle.name)
                 .putInt("action", vehicle.action)
                 .putString("sn", vehicle.sn)
+                .putString("connection_mode", vehicle.connectionMode.storageValue)
                 .remove("password")
                 .remove("raw")
             editor.apply()
@@ -172,6 +205,9 @@ object MotoVehiclePrefs {
             name = p.getString("name", null),
             action = p.getInt("action", 1),
             sn = p.getString("sn", null),
+            connectionMode = VehicleConnectionMode.fromStorage(
+                p.getString("connection_mode", null),
+            ),
         )
         if (encrypted == null && legacyPassword != null) {
             val appContext = context.applicationContext

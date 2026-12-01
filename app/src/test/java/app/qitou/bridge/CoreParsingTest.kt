@@ -8,10 +8,10 @@ import org.junit.Test
 
 class CoreParsingTest {
     @Test
-    fun parsesClassicMotoPlayQr() {
+    fun parsesClassicCarLinkQr() {
         val vehicle = MotoVehicle.parse(
             "http://www.carbit.com.cn/?modelid=450mt&action=9&" +
-                "ssid=CFMOTO-4e5bc0&pwd=secret&auth=wpa2-psk&name=MotoPlay",
+                "ssid=CFMOTO-4e5bc0&pwd=secret&auth=wpa2-psk&name=CarLink",
         )
 
         assertNotNull(vehicle)
@@ -43,6 +43,29 @@ class CoreParsingTest {
 
         assertNotNull(vehicle)
         assertTrue(vehicle!!.isOpenNetwork)
+    }
+
+    @Test
+    fun parsesCarBitPhoneHostedHotspotQr() {
+        val vehicle = MotoVehicle.parse(
+            "http://www.carbit.com.cn/down6/642/643/_ylqx" +
+                "?modelid=21318&sn=test&action=128&bm=DD%3A0D%3A30%3A24%3A97%3A67",
+        )
+
+        assertNotNull(vehicle)
+        assertEquals(VehicleConnectionMode.BLE_PROVISIONED, vehicle!!.connectionMode)
+        assertEquals("EC30249767", vehicle.ssid)
+        assertEquals("dd:0d:30:24:97:67", vehicle.mac)
+        assertEquals("21318", vehicle.modelId)
+        assertEquals("凯越 450RR（亿联仪表）", vehicle.displayName)
+    }
+
+    @Test
+    fun recognizesGenericDashboardBluetoothNames() {
+        assertTrue(DashboardBluetoothMatcher.score("KOVE 450RR") > 0)
+        assertTrue(DashboardBluetoothMatcher.score("EC30249767") > 0)
+        assertTrue(DashboardBluetoothMatcher.score("CFMOTO 450MT") > 0)
+        assertEquals(0, DashboardBluetoothMatcher.score("WH-1000XM5"))
     }
 
     @Test

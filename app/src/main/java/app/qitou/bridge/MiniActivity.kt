@@ -5,6 +5,7 @@ import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.SurfaceTexture
 import android.graphics.Typeface
@@ -30,6 +31,7 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.PopupWindow
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.Switch
@@ -46,6 +48,7 @@ import app.qitou.bridge.carplus.CarPlusLauncher
 /** Single-page CarWithin-style controller embedded in the APK. */
 class MiniActivity : ComponentActivity() {
     private lateinit var status: TextView
+    private lateinit var statusProgress: ProgressBar
     private lateinit var fps: TextView
     private lateinit var action: Button
     private lateinit var p2pSearchButton: Button
@@ -119,9 +122,11 @@ class MiniActivity : ComponentActivity() {
             showInitialPermissionResult(result)
             return@registerForActivityResult
         }
+        val requiresBleProvisioning =
+            MotoVehiclePrefs.load(this)?.connectionMode == VehicleConnectionMode.BLE_PROVISIONED
         val required = result.filterKeys {
             it != Manifest.permission.POST_NOTIFICATIONS &&
-                it != Manifest.permission.BLUETOOTH_CONNECT
+                (it != Manifest.permission.BLUETOOTH_CONNECT || requiresBleProvisioning)
         }
         when {
             required.all { it.value } -> {
@@ -222,7 +227,7 @@ class MiniActivity : ComponentActivity() {
     @Deprecated("Activity result for the embedded QR scanner")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == REQUEST_QR && resultCode == RESULT_OK) startWifiThenBridge()
+        if (requestCode == REQUEST_QR && resultCode == RESULT_OK) requestNotificationThenStart()
     }
 
     private fun buildTabbedUi(): View {
@@ -434,7 +439,36 @@ class MiniActivity : ComponentActivity() {
             typeface = Typeface.DEFAULT_BOLD
             setPadding(0, dp(3), 0, 0)
         }
-        hero.addView(status)
+        statusProgress = ProgressBar(
+            this,
+            null,
+            android.R.attr.progressBarStyleSmall,
+        ).apply {
+            isIndeterminate = true
+            indeterminateTintList = ColorStateList.valueOf(color(R.color.warning))
+            contentDescription = "正在连接车机"
+            visibility = View.GONE
+        }
+        hero.addView(
+            LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                addView(
+                    status,
+                    LinearLayout.LayoutParams(
+                        0,
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        1f,
+                    ),
+                )
+                addView(
+                    statusProgress,
+                    LinearLayout.LayoutParams(dp(28), dp(28)).apply {
+                        leftMargin = dp(10)
+                    },
+                )
+            },
+        )
         fps = TextView(this).apply {
             setTextColor(color(R.color.success))
             textSize = 12f
@@ -611,13 +645,7 @@ class MiniActivity : ComponentActivity() {
         scanButton = connection.getChildAt(connection.childCount - 1) as Button
         root.addView(connection, linearParams(bottom = 14))
 
-        root.addView(infoCard(
-            "使用步骤",
-            "1. 在仪表打开 MotoPlay。\n" +
-                "2. 选择车辆并开始投送。\n" +
-                "3. 保持仪表停留在手机互联页面。\n" +
-                "4. 可从标题栏右侧打开设置。",
-        ))
+        root.addView(usageStepsCard())
         return scroll
     }
 
@@ -1113,6 +1141,131 @@ class MiniActivity : ComponentActivity() {
         addView(bodyText(text))
     }
 
+    private fun usageStepsCard(): LinearLayout = card().apply {
+        val header = LinearLayout(this@MiniActivity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        header.addView(
+            TextView(this@MiniActivity).apply {
+                text = "使用步骤"
+                setTextColor(color(R.color.text_heading))
+                textSize = 15f
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            },
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
+        )
+        header.addView(
+            TextView(this@MiniActivity).apply {
+                text = "首次连接"
+                setTextColor(color(R.color.accent_primary))
+                textSize = 11f
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                gravity = Gravity.CENTER
+                setPadding(dp(9), dp(4), dp(9), dp(4))
+                setBackground(
+                    rounded(
+                        ColorUtils.setAlphaComponent(color(R.color.accent_primary), 28),
+                        11,
+                    ),
+                )
+            },
+        )
+        addView(header)
+
+        val steps = listOf(
+            "选择车机型号" to "一般选择“通用 PXC”；凯越 450RR 等专用车型按实际选择。",
+            "连接车机" to "扫描仪表车机互联二维码，或搜索车机 WIFI。",
+            "启动车联" to "在手机系统车联或 CarWith、Car+ 中完成连接。",
+            "保持车机互联页面" to "投送期间保持仪表停留在车机互联页面。",
+        )
+        steps.forEachIndexed { index, (title, detail) ->
+            addView(
+                usageStepRow(index + 1, title, detail),
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply {
+                    topMargin = if (index == 0) dp(8) else dp(2)
+                },
+            )
+            if (index != steps.lastIndex) {
+                addView(
+                    View(this@MiniActivity).apply {
+                        setBackgroundColor(color(R.color.stroke_card))
+                    },
+                    LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        dp(1),
+                    ).apply {
+                        leftMargin = dp(40)
+                        topMargin = dp(2)
+                    },
+                )
+            }
+        }
+        addView(
+            TextView(this@MiniActivity).apply {
+                text = "设置入口在页面右上角。\n" +
+                    "有问题请在主界面截图，并在“设置”中导出诊断包。"
+                setTextColor(color(R.color.text_label))
+                textSize = 11.5f
+                setLineSpacing(dp(1).toFloat(), 1.12f)
+                setPadding(0, dp(8), 0, 0)
+            },
+        )
+    }
+
+    private fun usageStepRow(number: Int, title: String, detail: String): LinearLayout =
+        LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.TOP
+            setPadding(0, dp(7), 0, dp(7))
+            addView(
+                TextView(this@MiniActivity).apply {
+                    text = number.toString()
+                    setTextColor(color(R.color.accent_primary))
+                    textSize = 12f
+                    typeface = Typeface.DEFAULT_BOLD
+                    gravity = Gravity.CENTER
+                    setBackground(
+                        rounded(
+                            ColorUtils.setAlphaComponent(color(R.color.accent_primary), 32),
+                            14,
+                        ),
+                    )
+                },
+                LinearLayout.LayoutParams(dp(28), dp(28)).apply {
+                    topMargin = dp(1)
+                },
+            )
+            addView(
+                LinearLayout(this@MiniActivity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    addView(
+                        TextView(this@MiniActivity).apply {
+                            text = title
+                            setTextColor(color(R.color.text_heading))
+                            textSize = 14f
+                            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                        },
+                    )
+                    addView(
+                        TextView(this@MiniActivity).apply {
+                            text = detail
+                            setTextColor(color(R.color.text_body))
+                            textSize = 12.5f
+                            setLineSpacing(dp(1).toFloat(), 1.12f)
+                            setPadding(0, dp(3), 0, 0)
+                        },
+                    )
+                },
+                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    leftMargin = dp(12)
+                },
+            )
+        }
+
     private fun sectionLabel(text: String): TextView = TextView(this).apply {
         this.text = text
         setTextColor(color(R.color.text_label))
@@ -1168,6 +1321,7 @@ class MiniActivity : ComponentActivity() {
 
     private fun requestNotificationThenStart() {
         val needed = ArrayList<String>()
+        val savedVehicle = MotoVehiclePrefs.load(this)
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
@@ -1178,6 +1332,21 @@ class MiniActivity : ComponentActivity() {
             checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
         ) {
             needed += Manifest.permission.BLUETOOTH_CONNECT
+        }
+        if (
+            Build.VERSION.SDK_INT >= 31 &&
+            savedVehicle?.connectionMode == VehicleConnectionMode.BLE_PROVISIONED
+        ) {
+            if (checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN) !=
+                PackageManager.PERMISSION_GRANTED
+            ) {
+                needed += Manifest.permission.BLUETOOTH_SCAN
+            }
+            if (checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) !=
+                PackageManager.PERMISSION_GRANTED
+            ) {
+                needed += Manifest.permission.BLUETOOTH_CONNECT
+            }
         }
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.NEARBY_WIFI_DEVICES) != PackageManager.PERMISSION_GRANTED
@@ -1231,8 +1400,8 @@ class MiniActivity : ComponentActivity() {
             .setTitle("允许${Brand.CHINESE_NAME}连接车机")
             .setMessage(
                 "${Brand.CHINESE_NAME}需要以下权限：\n\n" +
-                    "• 附近 Wi‑Fi：连接仪表 MotoPlay 热点\n" +
-                    "• 蓝牙：选择车机 A2DP 声音时再授权\n" +
+            "• 附近 Wi‑Fi：连接仪表热点或创建手机热点\n" +
+            "• 蓝牙：车机蓝牙声音及凯越 BLE 配网\n" +
                     "• 通知：显示投送前台状态\n" +
                     "• 相机：扫描仪表配对二维码\n\n" +
                     "拒绝 Wi‑Fi 将无法完成投送；蓝牙和相机可以稍后授权。",
@@ -1356,6 +1525,11 @@ class MiniActivity : ComponentActivity() {
             return
         }
         MiniState.setVehicle(vehicle.displayName)
+        if (vehicle.connectionMode == VehicleConnectionMode.BLE_PROVISIONED) {
+            MiniState.setWifi("正在准备凯越蓝牙组网", Stage.WAIT)
+            launchBridge()
+            return
+        }
         MotoWifi.connect(
             context = this,
             vehicle = vehicle,
@@ -1436,7 +1610,10 @@ class MiniActivity : ComponentActivity() {
     }
 
     private fun instrumentSelectionLabel(selection: InstrumentSelection): String =
-        if (selection == InstrumentSelection.GENERIC_PXC) {
+        if (
+            selection == InstrumentSelection.GENERIC_PXC ||
+            selection == InstrumentSelection.KOVE_450RR_EC
+        ) {
             selection.label
         } else {
             "${selection.label}（实验性）"
@@ -1471,7 +1648,7 @@ class MiniActivity : ComponentActivity() {
                 isFocusable = true
                 contentDescription = instrumentSelectionLabel(selection) +
                     if (selection == current) "，已选择" else ""
-                setPadding(dp(13), 0, dp(11), 0)
+                setPadding(dp(16), 0, dp(13), 0)
                 setBackground(
                     rounded(
                         if (selected) selectedBackground else Color.TRANSPARENT,
@@ -1487,8 +1664,10 @@ class MiniActivity : ComponentActivity() {
                             if (selected) R.color.accent_primary else R.color.button_secondary_text,
                         ),
                     )
-                    textSize = 14f
+                    textSize = 18f
                     typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                    gravity = Gravity.CENTER_VERTICAL or Gravity.START
+                    includeFontPadding = false
                     isSingleLine = true
                     ellipsize = TextUtils.TruncateAt.END
                 },
@@ -1499,12 +1678,12 @@ class MiniActivity : ComponentActivity() {
                     TextView(this).apply {
                         text = "✓"
                         gravity = Gravity.CENTER
-                        textSize = 12f
+                        textSize = 14f
                         typeface = Typeface.DEFAULT_BOLD
                         setTextColor(color(R.color.accent_on_primary))
                         setBackground(rounded(color(R.color.accent_primary), 11))
                     },
-                    LinearLayout.LayoutParams(dp(22), dp(22)).apply {
+                    LinearLayout.LayoutParams(dp(26), dp(26)).apply {
                         leftMargin = dp(10)
                     },
                 )
@@ -1513,7 +1692,7 @@ class MiniActivity : ComponentActivity() {
                 row,
                 LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
-                    dp(50),
+                    dp(58),
                 ).apply {
                     topMargin = dp(1)
                     bottomMargin = dp(1)
@@ -1525,15 +1704,57 @@ class MiniActivity : ComponentActivity() {
             }
         }
         val availableWidth = resources.displayMetrics.widthPixels - dp(32)
-        val menuWidth = when {
-            instrumentSelectorButton.width > 0 ->
-                minOf(instrumentSelectorButton.width, availableWidth)
-            else -> minOf(dp(320), availableWidth)
+        val menuWidth = minOf(dp(360), availableWidth)
+        val menuScroll = ScrollView(this).apply {
+            isFillViewport = true
+            overScrollMode = View.OVER_SCROLL_NEVER
+            addView(
+                panel,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                ),
+            )
         }
+        val location = IntArray(2)
+        instrumentSelectorButton.getLocationOnScreen(location)
+        val screenWidth = resources.displayMetrics.widthPixels
+        val screenHeight = resources.displayMetrics.heightPixels
+        val margin = dp(12)
+        val gap = dp(6)
+        val anchorTop = location[1]
+        val anchorBottom = anchorTop + instrumentSelectorButton.height
+        val spaceAbove = (anchorTop - margin - gap).coerceAtLeast(0)
+        val spaceBelow = (screenHeight - margin - anchorBottom - gap).coerceAtLeast(0)
+
+        panel.measure(
+            View.MeasureSpec.makeMeasureSpec(menuWidth, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+        )
+        val desiredHeight = panel.measuredHeight
+        val openAbove = desiredHeight > spaceBelow &&
+            (spaceAbove >= desiredHeight || spaceAbove > spaceBelow)
+        val availableHeight = if (openAbove) spaceAbove else spaceBelow
+        val maxHeight = (screenHeight - margin * 2).coerceAtLeast(dp(80))
+        val menuHeight = minOf(desiredHeight, availableHeight, maxHeight)
+            .coerceAtLeast(dp(1))
+        val menuX = location[0].coerceIn(
+            margin,
+            (screenWidth - menuWidth - margin).coerceAtLeast(margin),
+        )
+        val preferredY = if (openAbove) {
+            anchorTop - menuHeight - gap
+        } else {
+            anchorBottom + gap
+        }
+        val menuY = preferredY.coerceIn(
+            margin,
+            (screenHeight - menuHeight - margin).coerceAtLeast(margin),
+        )
         val menu = PopupWindow(
-            panel,
+            menuScroll,
             menuWidth,
-            LinearLayout.LayoutParams.WRAP_CONTENT,
+            menuHeight,
             true,
         ).apply {
             isOutsideTouchable = true
@@ -1545,7 +1766,7 @@ class MiniActivity : ComponentActivity() {
             }
         }
         instrumentMenu = menu
-        menu.showAsDropDown(instrumentSelectorButton, 0, dp(6), Gravity.START)
+        menu.showAtLocation(instrumentSelectorButton, Gravity.TOP or Gravity.START, menuX, menuY)
     }
 
     private fun applyInstrumentSelection(selection: InstrumentSelection) {
@@ -2135,7 +2356,7 @@ class MiniActivity : ComponentActivity() {
         if (shouldShowRequestPermissionRationale(Manifest.permission.BLUETOOTH_CONNECT)) {
             CarDialogs.builder(this)
                 .setTitle("需要车机蓝牙权限")
-                .setMessage("授权后才能访问已配对的 CFMOTO，并选择车机 A2DP 声音。")
+                .setMessage("授权后才能访问已配对的车机，并选择车机 A2DP 声音。")
                 .setNegativeButton("使用手机音频", null)
                 .setPositiveButton("继续授权") { _, _ ->
                     bluetoothPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
@@ -2473,7 +2694,7 @@ class MiniActivity : ComponentActivity() {
             setPadding(padding, dp(8), padding, 0)
         }
         val help = TextView(this).apply {
-            text = "填写仪表显示的 Wi‑Fi 名称，例如 CFMOTO-4e5bc0；开放网络可留空密码。"
+            text = "填写仪表显示的 Wi‑Fi 名称，例如 WIFI123456；开放网络可留空密码。"
             setTextColor(color(R.color.dialog_message))
             textSize = 13f
             setLineSpacing(0f, 1.12f)
@@ -2575,45 +2796,99 @@ class MiniActivity : ComponentActivity() {
             setTextColor(color(R.color.dialog_message))
             textSize = 13f
         }
+        val progress = ProgressBar(
+            this,
+            null,
+            android.R.attr.progressBarStyleSmall,
+        ).apply {
+            isIndeterminate = true
+            indeterminateTintList = ColorStateList.valueOf(color(R.color.warning))
+            contentDescription = "正在搜索或连接车机 Wi-Fi"
+        }
+        val statusRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(
+                progress,
+                LinearLayout.LayoutParams(dp(22), dp(22)),
+            )
+            addView(
+                status,
+                LinearLayout.LayoutParams(
+                    0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    1f,
+                ).apply {
+                    leftMargin = dp(8)
+                },
+            )
+        }
         val peersView = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(0, dp(10), 0, 0)
         }
-        content.addView(status)
+        content.addView(statusRow)
         content.addView(peersView)
+        var restartRequested = false
         val dialog = CarDialogs.builder(this)
             .setTitle("搜索附近车机（P2P）")
             .setView(ScrollView(this).apply {
                 addView(content)
                 isFillViewport = true
             })
-            .setNegativeButton("关闭", null)
+            .setNegativeButton("重新搜索") { _, _ ->
+                restartRequested = true
+                Handler(Looper.getMainLooper()).postDelayed(
+                    { if (!isFinishing && !isDestroyed) showP2pPairing() },
+                    150L,
+                )
+            }
+            .setPositiveButton("关闭", null)
             .create()
         var selectedPeer: MotoP2p.Peer? = null
+        var connectionSucceeded = false
         val connector = MotoP2p(this)
         p2pConnector = connector
+        fun showWaiting(message: String, waiting: Boolean = true) {
+            status.text = message
+            progress.visibility = if (waiting) View.VISIBLE else View.GONE
+        }
         dialog.setOnDismissListener {
             if (p2pConnector === connector) {
                 connector.close()
                 p2pConnector = null
             }
+            if (!connectionSucceeded && !restartRequested && !isFinishing && !isDestroyed) {
+                MiniState.setWifi("已取消连接车机 Wi-Fi", Stage.OFF)
+                MiniState.update("已取消连接车机 Wi-Fi")
+            }
         }
         fun renderPeers(peers: List<MotoP2p.Peer>) {
             peersView.removeAllViews()
-            status.text = if (peers.isEmpty()) {
-                "暂未发现车机，请保持仪表停留在手机互联页面"
+            if (peers.isEmpty()) {
+                showWaiting(
+                    "暂未发现车机，请保持仪表停留在车机互联页面",
+                    waiting = false,
+                )
+                MiniState.setWifi("未发现车机 Wi-Fi", Stage.ERROR)
+                MiniState.update("未发现车机 Wi-Fi，请保持车机互联页面")
             } else {
-                "请选择车机"
+                showWaiting("已发现车机，请选择要连接的 Wi-Fi", waiting = false)
+                MiniState.setWifi("已发现车机 Wi-Fi，等待选择", Stage.WAIT)
+                MiniState.update("请选择要连接的车机 Wi-Fi")
             }
             peers.take(12).forEach { peer ->
                 peersView.addView(secondaryButton(peer.name) {
                     if (selectedPeer != null) return@secondaryButton
                     selectedPeer = peer
-                    status.text = "正在连接 ${peer.name}…"
+                    showWaiting("正在连接 ${peer.name}，请稍候（通常需要 10–30 秒）…")
+                    MiniState.setWifi("正在连接车机 Wi-Fi · ${peer.name}", Stage.WAIT)
+                    MiniState.update("正在连接车机 Wi-Fi，请稍候")
                     connector.connect(
                         peer = peer,
                         onConnected = { route, groupSsid ->
                             runOnUiThread {
+                                showWaiting("Wi-Fi 已连接，正在建立车机互联…")
                                 val current = MotoVehiclePrefs.load(this)
                                 val ssid = groupSsid.ifBlank {
                                     current?.ssid?.takeIf(String::isNotBlank) ?: peer.name
@@ -2624,20 +2899,29 @@ class MiniActivity : ComponentActivity() {
                                     !MotoVehiclePrefs.save(this, vehicle) ||
                                     !MotoWifi.adoptExternalNetwork(this, route, ssid)
                                 ) {
-                                    status.text = "P2P 已连接，但无法保存或绑定车机网络"
+                                    showWaiting(
+                                        "P2P 已连接，但无法保存或绑定车机网络",
+                                        waiting = false,
+                                    )
+                                    MiniState.setWifi("无法绑定车机 Wi-Fi", Stage.ERROR)
+                                    MiniState.update("P2P 已连接，但无法绑定车机网络")
                                     selectedPeer = null
                                     return@runOnUiThread
                                 }
                                 MiniState.setVehicle(vehicle.displayName)
-                                status.text = "已连接 $ssid，正在启动车联"
+                                showWaiting("已连接 $ssid，正在启动车机互联…")
+                                MiniState.setWifi("Wi-Fi 已连接 · $ssid，正在启动车机互联", Stage.WAIT)
+                                MiniState.update("Wi-Fi 已连接，正在启动车机互联")
+                                connectionSucceeded = true
                                 dialog.dismiss()
                                 startWifiThenBridge()
                             }
                         },
                         onError = { error ->
                             runOnUiThread {
-                                status.text = error
+                                showWaiting(error, waiting = false)
                                 MiniState.setWifi(error, Stage.ERROR)
+                                MiniState.update("连接车机 Wi-Fi 失败")
                                 selectedPeer = null
                             }
                         },
@@ -2649,11 +2933,14 @@ class MiniActivity : ComponentActivity() {
             onPeers = { peers -> runOnUiThread { renderPeers(peers) } },
             onError = { error ->
                 runOnUiThread {
-                    status.text = error
+                    showWaiting(error, waiting = false)
                     MiniState.setWifi(error, Stage.ERROR)
+                    MiniState.update("搜索车机 Wi-Fi 失败")
                 }
             },
         )
+        MiniState.setWifi("正在搜索车机 Wi-Fi", Stage.WAIT)
+        MiniState.update("正在搜索车机 Wi-Fi，请稍候")
         dialog.show()
     }
 
@@ -2831,6 +3118,15 @@ class MiniActivity : ComponentActivity() {
         val vehicle = MotoVehiclePrefs.load(this)
         status.text = MiniState.status
         status.textSize = if (MiniState.status.length > 24) 18f else 21f
+        statusProgress.visibility = if (
+            MiniState.wifiStage == Stage.WAIT &&
+            !MiniState.localOnly &&
+            !MiniState.localCarLife
+        ) {
+            View.VISIBLE
+        } else {
+            View.GONE
+        }
         fps.text = if (MiniState.framesPerSecond > 0) {
             if (MiniState.localCarLife) {
                 "${MiniState.framesPerSecond} fps · " +
@@ -2842,7 +3138,7 @@ class MiniActivity : ComponentActivity() {
                     MiniState.outputFit
             }
         } else if (MiniState.wifiStage == Stage.ERROR) {
-            "请保持仪表停留在 MotoPlay 页面，确认 Wi-Fi 热点可搜索后重试"
+            "请保持仪表停留在车机互联页面，确认 Wi-Fi 热点可搜索后重试"
         } else if (MiniState.serviceActive) {
             "等待手机车联画面"
         } else if (vehicle == null) {

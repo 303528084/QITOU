@@ -102,7 +102,7 @@ valhalla1.openstreetmap.de — please be polite with request volume.
 Trademarks
 --------------------------------------------------------------------------------
 
-CFMOTO, MotoPlay, EasyConn, Carbit, Android, Android Auto, Google, and Google
+CFMOTO, 车机互联, EasyConn, Carbit, Android, Android Auto, Google, and Google
 Maps are trademarks of their respective owners. OpenCfMoto is an independent,
 unofficial project and is not affiliated with, endorsed by, or sponsored by any
 of them. These names are used only to describe interoperability.
@@ -128,4 +128,11 @@ https://github.com/xmz28/CarWithin
 The Android Ninebot 5-inch RTP, 7-inch KCP and 4.3-inch JPEG packetization
 implementations and UDP 5012/5013 transport are adapted from CarWithin's
 Android application under AGPL-3.0-only.
+
+MOTO-HUB acknowledgement
+
+The EasyConn EC-BTP Bluetooth provisioning framing, build-network exchange,
+hosted-network handoff and related protocol documentation were adapted from
+MOTO-HUB under AGPL-3.0-only:
+https://github.com/vincenzobpt/MOTO-HUB
 

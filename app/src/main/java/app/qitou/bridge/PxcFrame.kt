@@ -19,6 +19,8 @@ data class PxcFrame(val cmd: Int, val payload: ByteArray) {
 
     fun cmdHex(): String = "0x" + cmd.toUInt().toString(16)
 
+    fun emptyAck(): PxcFrame = PxcFrame(cmd + 1, ByteArray(0))
+
     fun write(out: OutputStream) {
         val totalLen = 16 + payload.size
         val header = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN)
@@ -69,7 +71,7 @@ data class PxcFrame(val cmd: Int, val payload: ByteArray) {
         const val CMD_CHECK_SN            = 0x103e0    // bike→phone {client_set,sn}; reply 0x103e1 + result
         const val CMD_CHECK_SN_ACK        = 0x103e1
         const val CMD_CHECK_SN_RESULT     = 0x201c0    // phone→bike {isOk,...}; bike acks 0x201c1
-        // BIKE B (CFDL26 / MotoPlay) log/report frame — bike→phone JSON {"log":...} after CAR_DATA
+        // Bike log/report frame — bike→phone JSON {"log":...} after CAR_DATA
         // select. The older CFDL16 unit never sends this. Ack (0x10781) is experimental — the CFDL26
         // unit stalls (never opens the media ports) when we leave it unanswered. See Cfdl26Profile.
         const val CMD_LOG_REPORT          = 0x10780
@@ -78,6 +80,9 @@ data class PxcFrame(val cmd: Int, val payload: ByteArray) {
         // empty ack (handled via BikeProfile.handleUnknownControl):
         const val CMD_OTA_FTP_INFO        = 0x103a0   // {port,userName,pwd} for the FTP OTA server
         const val CMD_MEDIA_FEATURE_CFG   = 0x10020   // {music,talkie,tts,vr,autoChangeToBT} feature flags
+        const val CMD_ENABLE_DOWNLOAD_PHONE_HUD = 0x10040 // {supportFunction,maxNaviIcon}; acknowledge with +1
+        const val CMD_APP_STATUS          = 0x20030   // phone→bike mirror state; bike replies 0x20031
+        const val CMD_APP_STATUS_ACK      = 0x20031
         // Lands on the CAR_DATA :10922 socket (with CHECK_SN). Empty 0x104a1 ack; SOCKS on the
         // advertised ports is not required for a stable link (see Nk800 dual-heartbeat fix).
         const val CMD_SOCK_SERVER_INFO     = 0x104a0
@@ -107,6 +112,9 @@ data class PxcFrame(val cmd: Int, val payload: ByteArray) {
             CMD_LOG_REPORT_ACK         -> "LOG_REPORT_ACK (CFDL26)"
             CMD_OTA_FTP_INFO           -> "OTA_FTP_INFO (CFDL26)"
             CMD_MEDIA_FEATURE_CFG      -> "MEDIA_FEATURE_CFG (CFDL26)"
+            CMD_ENABLE_DOWNLOAD_PHONE_HUD -> "ENABLE_DOWNLOAD_PHONE_HUD"
+            CMD_APP_STATUS             -> "APP_STATUS"
+            CMD_APP_STATUS_ACK         -> "APP_STATUS_ACK"
             CMD_SOCK_SERVER_INFO       -> "SOCK_SERVER_INFO"
             CMD_SOCK_SERVER_INFO_ACK   -> "SOCK_SERVER_INFO_ACK"
             CMD_HU_TIME_SYNC           -> "HU_TIME_SYNC"

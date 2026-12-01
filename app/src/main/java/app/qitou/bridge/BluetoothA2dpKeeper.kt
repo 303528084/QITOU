@@ -105,7 +105,7 @@ class BluetoothA2dpKeeper(
                     }
                     val bike = findPairedBike(a)
                     if (bike == null) {
-                        MiniState.setBluetooth("未找到已配对的 CFMOTO", Stage.ERROR)
+                        MiniState.setBluetooth("未找到已配对的车机", Stage.ERROR)
                     } else {
                         reconcileConnection(bike)
                     }
@@ -142,7 +142,7 @@ class BluetoothA2dpKeeper(
             runCatching { service.getConnectionState(device) }.getOrNull()
         }
         val state = A2dpReconnectPolicy.mapState(rawState)
-        val name = safeDeviceName(device) ?: "CFMOTO"
+        val name = safeDeviceName(device) ?: "车机"
         if (state != lastReportedState) {
             lastReportedState = state
             log("[BT] A2DP $name state=${state.name.lowercase()} raw=${rawState ?: "unknown"}")
@@ -211,7 +211,7 @@ class BluetoothA2dpKeeper(
             log(
                 "[BT] A2DP request attempt=$connectionAttempts " +
                     "state=${state.name.lowercase()} accepted=$accepted " +
-                    "device=${safeDeviceName(device) ?: "CFMOTO"}",
+                    "device=${safeDeviceName(device) ?: "车机"}",
             )
             return accepted
         } catch (error: Exception) {
@@ -230,9 +230,17 @@ class BluetoothA2dpKeeper(
     private fun findPairedBike(adapter: BluetoothAdapter): BluetoothDevice? {
         if (!hasBluetoothPermission()) return null
         return runCatching {
-            adapter.bondedDevices?.firstOrNull { device ->
-                safeDeviceName(device)?.contains("CFMOTO", ignoreCase = true) == true
-            }
+            val savedName = MotoVehiclePrefs.load(context)?.displayName
+            adapter.bondedDevices.orEmpty()
+                .map { device ->
+                    device to DashboardBluetoothMatcher.score(
+                        safeDeviceName(device),
+                        savedName,
+                    )
+                }
+                .filter { it.second > 0 }
+                .maxByOrNull { it.second }
+                ?.first
         }.getOrNull()
     }
 

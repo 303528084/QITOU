@@ -4,6 +4,7 @@ import java.io.ByteArrayInputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class PxcFrameSafetyTest {
@@ -35,5 +36,13 @@ class PxcFrameSafetyTest {
         assertThrows(IllegalArgumentException::class.java) {
             PxcFrame.read(ByteArrayInputStream(header))
         }
+    }
+
+    @Test
+    fun unknownControlFrameUsesOddCommandAsAck() {
+        val ack = PxcFrame(PxcFrame.CMD_ENABLE_DOWNLOAD_PHONE_HUD, byteArrayOf(1)).emptyAck()
+
+        assertEquals(PxcFrame.CMD_ENABLE_DOWNLOAD_PHONE_HUD + 1, ack.cmd)
+        assertEquals(0, ack.payload.size)
     }
 }

@@ -249,7 +249,7 @@ class QrScanActivity : ComponentActivity() {
         if (shouldShowRequestPermissionRationale(Manifest.permission.CAMERA)) {
             CarDialogs.builder(this)
                 .setTitle("需要相机权限")
-                .setMessage("相机只用于扫描仪表上的 MotoPlay 配对二维码。")
+                .setMessage("相机只用于扫描仪表上的车机互联配对二维码。")
                 .setNegativeButton("取消") { _, _ -> finish() }
                 .setPositiveButton("继续") { _, _ ->
                     cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
@@ -396,6 +396,19 @@ class QrScanActivity : ComponentActivity() {
                     saving = true
                     val appContext = applicationContext
                     executor.execute {
+                        if (
+                            vehicle.connectionMode == VehicleConnectionMode.BLE_PROVISIONED &&
+                            vehicle.modelId == "21318"
+                        ) {
+                            InstrumentSelectionStore.save(
+                                appContext,
+                                InstrumentSelection.KOVE_450RR_EC,
+                            )
+                            InstrumentProjectionProfiles.syncSelectedCarLifeSource(
+                                appContext,
+                                force = true,
+                            )
+                        }
                         val saved = MotoVehiclePrefs.save(appContext, vehicle)
                         runOnUiThread {
                             if (saved) {
@@ -412,7 +425,7 @@ class QrScanActivity : ComponentActivity() {
                     return@addOnSuccessListener
                 }
                 if (rejected != null) {
-                    status.text = "这不是 MotoPlay 配对码。请打开仪表上的“手机互联 / MotoPlay”二维码页面。"
+                    status.text = "这不是车机互联配对码。请打开仪表上的“车机互联”二维码页面。"
                 }
             }
             .addOnFailureListener {

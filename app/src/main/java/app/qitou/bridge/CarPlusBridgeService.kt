@@ -29,6 +29,7 @@ class CarPlusBridgeService : Service() {
     private var ninebotOutput: NinebotOutput? = null
     private var audioPlayer: MotoAudioPlayer? = null
     private var bluetoothKeeper: BluetoothA2dpKeeper? = null
+    private var hostedProvisioner: EcBtpProvisioner? = null
     private var videoLive = false
     private var sourceRestartPending = false
     private var sourceOnly = false
@@ -126,6 +127,10 @@ class CarPlusBridgeService : Service() {
             return
         }
         MiniState.setVehicle(vehicle.displayName)
+        if (vehicle.connectionMode == VehicleConnectionMode.BLE_PROVISIONED) {
+            connectBleHostedVehicle(vehicle)
+            return
+        }
         MotoWifi.connect(
             context = applicationContext,
             vehicle = vehicle,
@@ -141,6 +146,42 @@ class CarPlusBridgeService : Service() {
                 stopSelf()
             },
         )
+    }
+
+    private fun connectBleHostedVehicle(vehicle: MotoVehicle) {
+        MiniState.setWifi("正在通过蓝牙建立凯越手机热点", Stage.WAIT)
+        MiniState.update("正在通过蓝牙连接凯越仪表")
+        hostedProvisioner?.close()
+        hostedProvisioner = EcBtpProvisioner(
+            context = applicationContext,
+            expectedDashMac = vehicle.mac,
+            log = MiniState::log,
+        ).also { provisioner ->
+            provisioner.start { result ->
+                result.onSuccess { provisioned ->
+                    if (stopRequested) return@onSuccess
+                    MiniState.setWifi(
+                        "手机热点 · 仪表 ${provisioned.route.remoteAddress.hostAddress}",
+                        Stage.OK,
+                    )
+                    MiniState.update("凯越仪表已加入手机热点，正在启动 EasyConn")
+                    MiniState.log(
+                        "[EC-BTP] ready iface=${provisioned.route.interfaceName} " +
+                            "phone=${provisioned.route.localAddress.hostAddress} " +
+                            "dash=${provisioned.route.remoteAddress.hostAddress} " +
+                            "modelId=${provisioned.modelId ?: vehicle.modelId ?: "unknown"}",
+                    )
+                    startBridge()
+                }.onFailure { failure ->
+                    if (stopRequested) return@onFailure
+                    val message = failure.message ?: "凯越蓝牙配网失败"
+                    connectionFailure = message
+                    MiniState.setWifi(message, Stage.ERROR)
+                    MiniState.update(message)
+                    stopSelf()
+                }
+            }
+        }
     }
 
     private fun startBridge() {
@@ -216,12 +257,15 @@ class CarPlusBridgeService : Service() {
                             if (ninebotOutput?.isRunning != true) {
                                 startNinebotOutput(pipe, instrumentProfile)
                             }
-                        InstrumentTransport.MOTOPLAY_PXC, null -> {
+                        InstrumentTransport.EASYCONN_PXC, null -> {
                             runCatching { motoLink?.stop() }
                             motoLink = MotoLink(
                                 context = applicationContext,
                                 pipeline = pipe,
                                 log = MiniState::log,
+                                identity = instrumentProfile?.easyConnIdentity
+                                    ?: EasyConnIdentityProfiles.cfmoto,
+                                announcesMirrorState = instrumentProfile?.announcesMirrorState == true,
                                 onCarLifeSourceChanged = ::notifyReportedCarLifeSource,
                             ).also { it.start() }
                         }
@@ -361,6 +405,7 @@ class CarPlusBridgeService : Service() {
     }
 
     private fun resolveProjectionRoute(): MotoP2p.Route? {
+        HostedNetworkRoute.current()?.let { return it }
         val vehicle = MotoVehiclePrefs.load(this) ?: return null
         MotoP2p.retainedUsableRoute(vehicle.ssid)?.let { return it }
         if (!MotoWifi.isConnectedToVehicle(applicationContext, vehicle.ssid)) return null
@@ -505,6 +550,8 @@ class CarPlusBridgeService : Service() {
         } catch (_: Exception) {
         }
         bluetoothKeeper = null
+        runCatching { hostedProvisioner?.close() }
+        hostedProvisioner = null
         runCatching {
             MotoWifi.release(getSystemService(android.net.ConnectivityManager::class.java))
         }
@@ -552,7 +599,7 @@ class CarPlusBridgeService : Service() {
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(Brand.CHINESE_NAME)
             .setContentText(text)
-            .setSubText("手机车联 · CFMOTO")
+            .setSubText("手机车联 · 车机互联")
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setVisibility(Notification.VISIBILITY_PUBLIC)

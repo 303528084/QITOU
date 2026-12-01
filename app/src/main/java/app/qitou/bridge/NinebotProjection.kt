@@ -22,7 +22,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 
 enum class InstrumentTransport {
-    MOTOPLAY_PXC,
+    EASYCONN_PXC,
     NINEBOT_RTP,
     NINEBOT_KCP,
     NINEBOT_JPEG_RTP,
@@ -33,6 +33,7 @@ enum class InstrumentSelection(
     val label: String,
 ) {
     GENERIC_PXC("generic_pxc", "通用 PXC"),
+    KOVE_450RR_EC("kove_450rr_ec", "凯越 450RR（亿联仪表）"),
     NINEBOT_FIVE("ninebot_five", "九号 5 寸"),
     NINEBOT_SEVEN("ninebot_seven", "九号 7 寸"),
     NINEBOT_FOUR_THREE("ninebot_four_three", "九号 4.3 寸");
@@ -75,15 +76,27 @@ data class InstrumentProjectionProfile(
     val fps: Int,
     val label: String,
     val ninebotModel: NinebotDisplayModel? = null,
+    val easyConnIdentity: EasyConnIdentityProfile? = null,
+    val announcesMirrorState: Boolean = false,
 )
 
 object InstrumentProjectionProfiles {
-    val motoPlay = InstrumentProjectionProfile(
-        transport = InstrumentTransport.MOTOPLAY_PXC,
+    val easyConnPxc = InstrumentProjectionProfile(
+        transport = InstrumentTransport.EASYCONN_PXC,
         width = 800,
         height = 386,
         fps = 25,
-        label = "MotoPlay / PXC",
+        label = "车机互联",
+        easyConnIdentity = EasyConnIdentityProfiles.cfmoto,
+    )
+    val kove450rrEc = InstrumentProjectionProfile(
+        transport = InstrumentTransport.EASYCONN_PXC,
+        width = 1280,
+        height = 640,
+        fps = 30,
+        label = "凯越 450RR · 车机互联",
+        easyConnIdentity = EasyConnIdentityProfiles.easyConn,
+        announcesMirrorState = true,
     )
     val ninebotFiveInch = InstrumentProjectionProfile(
         transport = InstrumentTransport.NINEBOT_RTP,
@@ -117,7 +130,8 @@ object InstrumentProjectionProfiles {
     }
 
     fun forSelection(selection: InstrumentSelection): InstrumentProjectionProfile = when (selection) {
-        InstrumentSelection.GENERIC_PXC -> motoPlay
+        InstrumentSelection.GENERIC_PXC -> easyConnPxc
+        InstrumentSelection.KOVE_450RR_EC -> kove450rrEc
         InstrumentSelection.NINEBOT_FIVE -> ninebotFiveInch
         InstrumentSelection.NINEBOT_SEVEN -> ninebotSevenInch
         InstrumentSelection.NINEBOT_FOUR_THREE -> ninebotFourThreeInch
@@ -130,7 +144,11 @@ object InstrumentProjectionProfiles {
         val selected = selected(context)
         return selected.ninebotModel?.let {
             CarlifeSourceResolutions.normalize(it.width, it.height)
-        } ?: VehicleDisplayProfileStore.load(context).sourceRequest
+        } ?: if (InstrumentSelectionStore.load(context) == InstrumentSelection.KOVE_450RR_EC) {
+            CarlifeSourceResolutions.normalize(kove450rrEc.width, kove450rrEc.height)
+        } else {
+            VehicleDisplayProfileStore.load(context).sourceRequest
+        }
     }
 
     fun syncSelectedCarLifeSource(
@@ -142,7 +160,11 @@ object InstrumentProjectionProfiles {
         val current = VehicleDisplayProfileStore.load(context)
         val fixed = selected.ninebotModel?.let {
             CarlifeSourceResolutions.normalize(it.width, it.height)
-        } ?: return current.sourceRequest
+        } ?: if (selection == InstrumentSelection.KOVE_450RR_EC) {
+            CarlifeSourceResolutions.normalize(selected.width, selected.height)
+        } else {
+            return current.sourceRequest
+        }
         if (!force && InstrumentSelectionStore.isSourceInitialized(context, selection)) {
             return current.sourceRequest
         }

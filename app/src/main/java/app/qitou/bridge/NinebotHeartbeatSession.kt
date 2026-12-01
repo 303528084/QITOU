@@ -26,7 +26,7 @@ internal class NinebotHeartbeatSession(
             InstrumentTransport.NINEBOT_JPEG_RTP -> jpeg != null
             InstrumentTransport.NINEBOT_RTP -> jpeg == null && packet.size == 20
             InstrumentTransport.NINEBOT_KCP -> jpeg == null && packet.size == 24
-            InstrumentTransport.MOTOPLAY_PXC -> false
+            InstrumentTransport.EASYCONN_PXC -> false
         }
         lastReplyAt = now
         lastCompatible = compatible

@@ -7,6 +7,7 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.SystemClock
+import android.view.WindowManager
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.InputStream
@@ -21,13 +22,16 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
-/** Narrow EasyConn/PXC implementation shared by CFMOTO-family MotoPlay vehicles. */
+/** Narrow EasyConn/PXC implementation shared by compatible motorcycle dashboards. */
 class MotoLink(
     private val context: Context,
     private val pipeline: MiniVideoPipeline,
     private val log: (String) -> Unit,
+    private val identity: EasyConnIdentityProfile = EasyConnIdentityProfiles.cfmoto,
+    private val announcesMirrorState: Boolean = false,
     private val onCarLifeSourceChanged: (CarlifeSourceResolution) -> Unit = {},
 ) {
     private val running = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -52,6 +56,20 @@ class MotoLink(
     @Volatile private var negotiatedWidth = 0
     @Volatile private var negotiatedHeight = 0
     private val loggedUnknownCommands = ConcurrentHashMap.newKeySet<Int>()
+    private val controlWriteLock = Any()
+    private val connections = AtomicInteger(0)
+    @Volatile private var pxcControlOutput: OutputStream? = null
+    @Volatile private var clientInfoAnswered = false
+    @Volatile private var mirrorLiveRequested = false
+    @Volatile private var mirrorLiveAnnounced = false
+    @Volatile private var appStatusAcknowledged = false
+    @Volatile private var appStatusModeSent = -1
+    @Volatile private var pullRequests = 0L
+    @Volatile private var pullTimeouts = 0L
+    @Volatile private var lastFrameBytes = 0
+    @Volatile private var lastPullStatsAt = 0L
+    @Volatile private var lastPullStatsRequests = 0L
+    @Volatile private var lastPullTimeoutLogAt = 0L
 
     val isRunning: Boolean get() = running.get()
 
@@ -85,6 +103,19 @@ class MotoLink(
     }
 
     private fun bindActiveBikeNetwork(): Boolean {
+        val hostedRoute = HostedNetworkRoute.current()
+        if (hostedRoute != null) {
+            network = null
+            gateway = hostedRoute.remoteAddress
+            localIp = hostedRoute.localAddress
+            p2pInterface = hostedRoute.interfaceName
+            log(
+                "[PXC] using hosted hotspot iface=${hostedRoute.interfaceName} " +
+                    "phone=${hostedRoute.localAddress.hostAddress} " +
+                    "dash=${hostedRoute.remoteAddress.hostAddress}",
+            )
+            return true
+        }
         val p2pRoute = MotoP2p.retainedUsableRoute()
         if (p2pRoute != null) {
             network = p2pRoute.network
@@ -188,19 +219,20 @@ class MotoLink(
                             runCatching { socket.close() }
                             break
                         }
+                        val connectionId = connections.incrementAndGet()
                         synchronized(clients) { clients += socket }
                         lastBikeAt = SystemClock.elapsedRealtime()
                         lastActivityAt = lastBikeAt
-                        log("[PXC] bike connected :$port")
+                        log("[PXC] bike connected :$port conn=$connectionId")
                         MiniState.setPxc("车机已连接 :$port", Stage.OK)
-                        thread(name = "pw-conn-$port", isDaemon = true) {
+                        thread(name = "pw-conn-$port-$connectionId", isDaemon = true) {
                             try {
-                                if (port == PORT_CTRL) controlLoop(socket)
-                                else mediaLoop(socket)
+                                if (port == PORT_CTRL) controlLoop(socket, connectionId)
+                                else mediaLoop(socket, connectionId)
                             } catch (error: Exception) {
                                 if (running.get()) {
                                     log(
-                                        "[PXC] connection :$port ended: " +
+                                        "[PXC] connection :$port conn=$connectionId ended: " +
                                             (error.message ?: error.javaClass.simpleName),
                                     )
                                 }
@@ -241,11 +273,14 @@ class MotoLink(
                     }
                 socket.connect(InetSocketAddress(bike, PORT_PROBE), 2500)
                 socket.soTimeout = 3500
-                val json = """{"phoneType":"Android","packageName":"com.cfmoto.cfmotointernational"}"""
+                val json = JSONObject()
+                    .put("phoneType", "Android")
+                    .put("packageName", identity.probePackageName)
+                    .toString()
                 PxcFrame(PxcFrame.CMD_MDNS_RESPOND, json.toByteArray()).write(socket.getOutputStream())
                 val ack = PxcFrame.read(socket.getInputStream())
                 socket.close()
-                if (ack?.cmd == PxcFrame.CMD_MDNS_RESPOND_ACK) {
+                if (isPxcProbeAccepted(ack)) {
                     log("[PXC] probe accepted")
                     MiniState.update("已发现车机，等待 PXC 握手")
                     MiniState.setPxc("已发现车机，等待握手", Stage.WAIT)
@@ -262,36 +297,66 @@ class MotoLink(
             }
             Thread.sleep(700L * (attempt + 1))
         }
-        MiniState.update("未发现 MotoPlay 服务，请保持仪表手机互联页面")
-        MiniState.setPxc("未发现 MotoPlay，自动重试", Stage.ERROR)
+        MiniState.update("未发现车机互联服务，请保持仪表停留在车机互联页面")
+        MiniState.setPxc("未发现车机互联，自动重试", Stage.ERROR)
     }
 
-    private fun controlLoop(socket: Socket) {
+    private fun controlLoop(socket: Socket, connectionId: Int) {
         socket.tcpNoDelay = true
         val input = BufferedInputStream(socket.getInputStream())
         val out = socket.getOutputStream()
+        var heartbeatStarted = false
         while (running.get()) {
             val frame = PxcFrame.read(input) ?: break
             lastActivityAt = SystemClock.elapsedRealtime()
             when (frame.cmd) {
                 PxcFrame.CMD_CHANNEL_CAR_CTRL,
                 PxcFrame.CMD_CHANNEL_CAR_DATA -> {
-                    PxcFrame(frame.cmd + 1, ByteArray(0)).write(out)
-                    startHeartbeat(socket)
+                    writeControl(out, frame.emptyAck())
+                    if (!heartbeatStarted) {
+                        heartbeatStarted = true
+                        startHeartbeat(socket, connectionId)
+                    }
                 }
                 PxcFrame.CMD_CLIENT_INFO -> replyClientInfo(frame, out)
                 PxcFrame.CMD_CHECK_SN -> replyCheckSn(frame, out)
-                PxcFrame.CMD_QUERY_SPEED -> PxcFrame(PxcFrame.CMD_QUERY_SPEED_RLY, ByteArray(0)).write(out)
-                PxcFrame.CMD_HEARTBEAT -> PxcFrame(PxcFrame.CMD_HEARTBEAT_ACK, ByteArray(0)).write(out)
+                PxcFrame.CMD_QUERY_SPEED ->
+                    writeControl(out, PxcFrame(PxcFrame.CMD_QUERY_SPEED_RLY, ByteArray(0)))
+                PxcFrame.CMD_HEARTBEAT ->
+                    writeControl(out, PxcFrame(PxcFrame.CMD_HEARTBEAT_ACK, ByteArray(0)))
                 PxcFrame.CMD_HEARTBEAT_ACK -> Unit
                 PxcFrame.CMD_HU_TIME_SYNC -> {
-                    PxcFrame(PxcFrame.CMD_HU_TIME_SYNC_ACK, TimeAck.ack(frame.payload)).write(out)
+                    writeControl(
+                        out,
+                        PxcFrame(PxcFrame.CMD_HU_TIME_SYNC_ACK, TimeAck.ack(frame.payload)),
+                    )
                 }
                 PxcFrame.CMD_HU_QUERY_TIME -> {
-                    PxcFrame(PxcFrame.CMD_HU_QUERY_TIME_ACK, ByteArray(0)).write(out)
+                    writeControl(out, PxcFrame(PxcFrame.CMD_HU_QUERY_TIME_ACK, ByteArray(0)))
                 }
-                else -> logUnknownControl(frame)
+                PxcFrame.CMD_APP_STATUS_ACK -> {
+                    appStatusAcknowledged = true
+                    log(
+                        "[PXC] APP_STATUS acknowledged by dashboard " +
+                            "conn=$connectionId mode=$appStatusModeSent",
+                    )
+                }
+                else -> {
+                    logUnknownControl(frame)
+                    // EasyConn control notifications use the odd command as a
+                    // generic acknowledgement. Kove waits for 0x10041 before
+                    // leaving its QR page, so silence is a protocol stall.
+                    writeControl(out, PxcFrame(frame.cmd + 1, ByteArray(0)))
+                }
             }
+        }
+        if (pxcControlOutput === out) {
+            pxcControlOutput = null
+            clientInfoAnswered = false
+            mirrorLiveRequested = false
+            mirrorLiveAnnounced = false
+            appStatusAcknowledged = false
+            appStatusModeSent = -1
         }
     }
 
@@ -309,10 +374,10 @@ class MotoLink(
             put("phoneUUID", phoneUuid)
             put("phoneBrand", Build.BRAND)
             put("phoneModel", Build.MODEL)
-            put("phoneOsVersion", Build.VERSION.SDK_INT.toString())
+            put("phoneOsVersion", identity.phoneOsVersion)
             put("phoneOs", "Android")
-            put("package", "com.cfmoto.cfmotointernational")
-            put("versionCode", 126)
+            put("package", identity.replyPackageName)
+            put("versionCode", identity.versionCode)
             put("token", 0)
             put("pubkey", RsaKeys.publicKeyBase64)
             put("encryptedHUID", huid?.let(RsaKeys::signHuid).orEmpty())
@@ -322,7 +387,13 @@ class MotoLink(
             put("supportSyncCorrectTime", false)
             put("appVersionFingerPrint", "qitou-mvp")
         }
-        PxcFrame(PxcFrame.CMD_CLIENT_INFO_RLY, reply.toString().toByteArray()).write(out)
+        writeControl(out, PxcFrame(PxcFrame.CMD_CLIENT_INFO_RLY, reply.toString().toByteArray()))
+        pxcControlOutput = out
+        clientInfoAnswered = true
+        if (announcesMirrorState) {
+            sendAppStatus(out, EasyConnAppStatus.MODE_BACKGROUND)
+        }
+        announceMirrorLiveIfReady()
         log(
             "[PXC] CLIENT_INFO vehicle=" +
                 (selectedVehicle ?: "unknown") +
@@ -332,10 +403,66 @@ class MotoLink(
         )
     }
 
+    private fun sendAppStatus(out: OutputStream, mode: Int) {
+        if (mode == EasyConnAppStatus.MODE_MIRROR_LIVE) {
+            appStatusAcknowledged = false
+        }
+        val wm = context.getSystemService(WindowManager::class.java)
+        val bounds = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            wm?.maximumWindowMetrics?.bounds
+        } else {
+            null
+        }
+        val metrics = context.resources.displayMetrics
+        val width = bounds?.width()?.takeIf { it > 0 } ?: metrics.widthPixels
+        val height = bounds?.height()?.takeIf { it > 0 } ?: metrics.heightPixels
+        @Suppress("DEPRECATION")
+        val rotation = runCatching {
+            wm?.defaultDisplay?.rotation
+        }.getOrNull() ?: 0
+        val payload = EasyConnAppStatus.payload(
+            mode = mode,
+            width = width,
+            height = height,
+            displayRotation = rotation,
+            enableAccessibility = false,
+            enableAoAHid = false,
+        )
+        appStatusModeSent = mode
+        writeControl(out, PxcFrame(PxcFrame.CMD_APP_STATUS, payload))
+        log(
+            "[PXC] APP_STATUS mode=$mode " +
+                "${width}x${height} rotation=$rotation",
+        )
+    }
+
+    /**
+     * APP_STATUS is a PXC control notification, not a media notification. Keep it on the
+     * socket that carried CLIENT_INFO; sending it on :10921 makes the dashboard pull a live
+     * stream without ever leaving its own page.
+     */
+    private fun announceMirrorLiveIfReady() {
+        if (!announcesMirrorState || !mirrorLiveRequested || mirrorLiveAnnounced) return
+        val out = pxcControlOutput
+        if (out == null || !clientInfoAnswered) {
+            log("[PXC] APP_STATUS mode=1 deferred: PXC control socket is not ready")
+            return
+        }
+        try {
+            sendAppStatus(out, EasyConnAppStatus.MODE_MIRROR_LIVE)
+            mirrorLiveAnnounced = true
+        } catch (error: Exception) {
+            log(
+                "[PXC] APP_STATUS mode=1 send failed: " +
+                    (error.message ?: error.javaClass.simpleName),
+            )
+        }
+    }
+
     private fun replyCheckSn(frame: PxcFrame, out: OutputStream) {
         val sn = runCatching { JSONObject(String(frame.payload, Charsets.UTF_8)).optString("sn") }
             .getOrDefault("")
-        PxcFrame(PxcFrame.CMD_CHECK_SN_ACK, ByteArray(0)).write(out)
+        writeControl(out, PxcFrame(PxcFrame.CMD_CHECK_SN_ACK, ByteArray(0)))
         val result = JSONObject().apply {
             put("isOk", true)
             put("errCode", 0)
@@ -343,13 +470,13 @@ class MotoLink(
             put("id", sn)
             put("client_set", "easy_conn")
         }
-        PxcFrame(PxcFrame.CMD_CHECK_SN_RESULT, result.toString().toByteArray()).write(out)
+        writeControl(out, PxcFrame(PxcFrame.CMD_CHECK_SN_RESULT, result.toString().toByteArray()))
         log("[PXC] CHECK_SN accepted")
     }
 
-    private fun startHeartbeat(socket: Socket) {
+    private fun startHeartbeat(socket: Socket, connectionId: Int) {
         val out = socket.getOutputStream()
-        val t = thread(name = "pw-heartbeat", isDaemon = true) {
+        val t = thread(name = "pw-heartbeat-$connectionId", isDaemon = true) {
             while (running.get() && !socket.isClosed) {
                 try {
                     Thread.sleep(2_000)
@@ -358,7 +485,7 @@ class MotoLink(
                     break
                 }
                 try {
-                    PxcFrame(PxcFrame.CMD_HEARTBEAT, ByteArray(0)).write(out)
+                    writeControl(out, PxcFrame(PxcFrame.CMD_HEARTBEAT, ByteArray(0)))
                 } catch (_: Exception) {
                     break
                 }
@@ -367,7 +494,7 @@ class MotoLink(
         heartbeats += t
     }
 
-    private fun mediaLoop(socket: Socket) {
+    private fun mediaLoop(socket: Socket, connectionId: Int) {
         socket.tcpNoDelay = true
         val input = BufferedInputStream(socket.getInputStream())
         val out = socket.getOutputStream()
@@ -380,11 +507,11 @@ class MotoLink(
             val len = b.getShort(2).toInt() and 0xffff
             val body = ByteArray(len)
             if (len > 0 && !PxcFrame.readFully(input, body, len)) break
-            handleMedia(cmd, body, out)
+            handleMedia(cmd, body, out, connectionId)
         }
     }
 
-    private fun handleMedia(cmd: Int, body: ByteArray, out: OutputStream) {
+    private fun handleMedia(cmd: Int, body: ByteArray, out: OutputStream, connectionId: Int) {
         when (cmd) {
             16 -> {
                 val config = PxcCaptureConfigurationParser.parse(body)
@@ -442,15 +569,24 @@ class MotoLink(
             64 -> req(out, 65, null)
             96 -> req(out, 97, """{"state":0}""".toByteArray())
             112 -> {
+                log("[PXC] data start requested")
                 pipeline.onBikeDataStart()
                 req(out, 113, null)
+                if (announcesMirrorState) {
+                    mirrorLiveRequested = true
+                    announceMirrorLiveIfReady()
+                }
                 MiniState.update("车机已请求画面")
                 MiniState.setPxc("车机已请求画面", Stage.OK)
             }
             114 -> {
+                pullRequests++
                 lastPullAt = SystemClock.elapsedRealtime()
                 val frame = pipeline.pollFrame(1_500)
                 if (frame != null) {
+                    if (frames == 0) {
+                        log("[PXC] first frame conn=$connectionId len=${frame.size}")
+                    }
                     val size = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN)
                         .putInt(0, frame.size).array()
                     synchronized(out) {
@@ -459,11 +595,22 @@ class MotoLink(
                         out.flush()
                     }
                     frames++
+                    lastFrameBytes = frame.size
                     if (frames == 1) {
                         MiniState.update("正在投送")
                         MiniState.setPxc("投送中", Stage.OK)
                     }
+                } else {
+                    pullTimeouts++
+                    val now = SystemClock.elapsedRealtime()
+                    if (lastPullTimeoutLogAt == 0L || now - lastPullTimeoutLogAt >= 5_000L) {
+                        lastPullTimeoutLogAt = now
+                        MiniState.log(
+                            "[PXC] data pull timeout pulls=$pullRequests frames=$frames",
+                        )
+                    }
                 }
+                logPullStatsIfDue()
             }
             else -> {
                 val key = -cmd
@@ -485,6 +632,33 @@ class MotoLink(
         )
     }
 
+    private fun logPullStatsIfDue() {
+        val now = SystemClock.elapsedRealtime()
+        if (lastPullStatsAt == 0L) {
+            lastPullStatsAt = now
+            lastPullStatsRequests = pullRequests
+            return
+        }
+        if (now - lastPullStatsAt < 5_000L) return
+        val pulls = pullRequests
+        val delta = pulls - lastPullStatsRequests
+        lastPullStatsAt = now
+        lastPullStatsRequests = pulls
+        if (delta > 0L || frames > 0 || pullTimeouts > 0L) {
+            log(
+                "[PXC] data pull stats pulls=$pulls delta=$delta frames=$frames " +
+                    "lastFrame=$lastFrameBytes timeouts=$pullTimeouts " +
+                    "appStatusAck=$appStatusAcknowledged",
+            )
+        }
+    }
+
+    private fun writeControl(out: OutputStream, frame: PxcFrame) {
+        synchronized(controlWriteLock) {
+            frame.write(out)
+        }
+    }
+
     private fun ByteArray.toHexPreview(maxBytes: Int = 64): String =
         take(maxBytes).joinToString("") { "%02x".format(it.toInt() and 0xff) }
 
@@ -498,8 +672,16 @@ class MotoLink(
                 Thread.sleep(2_000)
                 if (!running.get()) return
                 val now = SystemClock.elapsedRealtime()
-                val p2pRoute = MotoP2p.retainedUsableRoute()
-                if (p2pRoute != null) {
+                val hostedRoute = HostedNetworkRoute.current()
+                val p2pRoute = if (hostedRoute == null) MotoP2p.retainedUsableRoute() else null
+                if (hostedRoute != null) {
+                    if (localIp?.hostAddress != hostedRoute.localAddress.hostAddress ||
+                        gateway?.hostAddress != hostedRoute.remoteAddress.hostAddress
+                    ) {
+                        rearm("hosted hotspot address changed", 500L)
+                        continue
+                    }
+                } else if (p2pRoute != null) {
                     if (localIp?.hostAddress != p2pRoute.localAddress.hostAddress ||
                         gateway?.hostAddress != p2pRoute.remoteAddress.hostAddress
                     ) {
@@ -585,6 +767,16 @@ class MotoLink(
                     closeBikeConnections()
                     captureSeen = false
                     frames = 0
+                    pullRequests = 0
+                    pullTimeouts = 0
+                    lastFrameBytes = 0
+                    lastPullStatsAt = 0
+                    lastPullStatsRequests = 0
+                    lastPullTimeoutLogAt = 0
+                    mirrorLiveRequested = false
+                    mirrorLiveAnnounced = false
+                    appStatusAcknowledged = false
+                    appStatusModeSent = -1
                     negotiatedWidth = 0
                     negotiatedHeight = 0
                     lastPullAt = 0
@@ -640,6 +832,9 @@ class MotoLink(
         }
         lastBikeAt = 0
         lastActivityAt = 0
+        pxcControlOutput = null
+        clientInfoAnswered = false
+        appStatusModeSent = -1
     }
 
     private fun req(out: OutputStream, cmd: Int, body: ByteArray?) {

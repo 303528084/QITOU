@@ -24,8 +24,40 @@ class NinebotProjectionTest {
             ).transport,
         )
         assertEquals(
-            InstrumentTransport.MOTOPLAY_PXC,
+            InstrumentTransport.EASYCONN_PXC,
             InstrumentProjectionProfiles.forSelection(InstrumentSelection.GENERIC_PXC).transport,
+        )
+        assertEquals(
+            InstrumentTransport.EASYCONN_PXC,
+            InstrumentProjectionProfiles.forSelection(InstrumentSelection.KOVE_450RR_EC).transport,
+        )
+        assertEquals(
+            "凯越 450RR（亿联仪表）",
+            InstrumentSelection.KOVE_450RR_EC.label,
+        )
+        assertEquals(
+            "com.cfmoto.cfmotointernational",
+            InstrumentProjectionProfiles.forSelection(
+                InstrumentSelection.GENERIC_PXC,
+            ).easyConnIdentity?.replyPackageName,
+        )
+        assertEquals(
+            "net.easyconn.carman",
+            InstrumentProjectionProfiles.forSelection(
+                InstrumentSelection.KOVE_450RR_EC,
+            ).easyConnIdentity?.replyPackageName,
+        )
+        assertEquals(
+            false,
+            InstrumentProjectionProfiles.forSelection(
+                InstrumentSelection.GENERIC_PXC,
+            ).announcesMirrorState,
+        )
+        assertEquals(
+            true,
+            InstrumentProjectionProfiles.forSelection(
+                InstrumentSelection.KOVE_450RR_EC,
+            ).announcesMirrorState,
         )
     }
 
